@@ -1,0 +1,4 @@
+# Copy to .dev.vars for `wrangler dev`. Never commit real values.
+# Generate each with: node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+TOKEN_KEY=replace-with-43-char-base64url-random-value
+ADMIN_SECRET=replace-with-a-different-random-value

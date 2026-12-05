@@ -1,0 +1,36 @@
+{
+  "name": "mcp-auth-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "One Cloudflare Worker that adds OAuth to any remote MCP server protected by static HTTP headers.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit -p tsconfig.lint.json",
+    "test": "vitest run",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "deploy": "wrangler deploy",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build"
+  },
+  "cloudflare": {
+    "bindings": {
+      "TOKEN_KEY": {
+        "description": "Required. 32 random bytes encoded as base64url without padding (43 characters). It encrypts every token; changing it signs every client out. See the README for a one-line generator."
+      },
+      "ADMIN_SECRET": {
+        "description": "Required unless AUTH_MODE=access. A different random value of at least 32 characters, typed on the consent page to approve each connection. Generate it the same way as TOKEN_KEY; never reuse TOKEN_KEY."
+      }
+    }
+  },
+  "dependencies": {
+    "jose": "6.2.17"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.10.3",
+    "@cloudflare/workers-types": "5.20261201.1",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12",
+    "wrangler": "4.171.0"
+  }
+}
