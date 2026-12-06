@@ -1,6 +1,6 @@
 {
   "name": "mcp-auth-proxy",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "One Cloudflare Worker that adds OAuth to any remote MCP server protected by static HTTP headers.",
   "license": "MIT",
@@ -16,10 +16,10 @@
   "cloudflare": {
     "bindings": {
       "TOKEN_KEY": {
-        "description": "Required. 32 random bytes encoded as base64url without padding (43 characters). It encrypts every token; changing it signs every client out. See the README for a one-line generator."
+        "description": "Required. 32 random bytes encoded as base64url without padding (43 characters). It encrypts every token; changing it signs every client out. See the README or the Worker home page for a generator."
       },
       "ADMIN_SECRET": {
-        "description": "Required unless AUTH_MODE=access. A different random value of at least 32 characters, typed on the consent page to approve each connection. Generate it the same way as TOKEN_KEY; never reuse TOKEN_KEY."
+        "description": "Required unless AUTH_MODE=access. A different random value (43+ characters, e.g. 32 random bytes as base64url), typed on the authorization page to approve each connection. Generate it the same way as TOKEN_KEY; never reuse TOKEN_KEY. Before both are set, the Worker home page offers a local generator."
       }
     }
   },

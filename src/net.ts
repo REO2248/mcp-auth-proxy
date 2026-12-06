@@ -7,7 +7,8 @@
 
 export type Upstream = { url: string; headers: Array<{ name: string; value: string }> };
 
-const BLOCKED_TLDS = new Set(['localhost', 'local', 'internal', 'lan', 'home', 'corp', 'arpa', 'test', 'invalid', 'onion', 'alt']);
+// Special-use and common private suffixes (RFC 6761, 6762, 7686, 8375, 9476 and widespread internal conventions).
+const BLOCKED_TLDS = new Set(['localhost', 'local', 'localdomain', 'internal', 'intranet', 'private', 'lan', 'home', 'corp', 'arpa', 'test', 'example', 'invalid', 'onion', 'alt']);
 
 /** Accepts only https://<public DNS name>[:443]/... with no userinfo, fragment or ambiguous characters. */
 export function checkPublicHttpsUrl(input: string, selfHost: string, allowlist: string[] = []): URL | null {
@@ -84,6 +85,7 @@ export async function fetchPublicJson(url: URL, maxBytes = 32 * 1024, timeoutMs 
       method: 'GET',
       headers: { accept: 'application/json', 'user-agent': USER_AGENT },
       redirect: 'manual',
+      cache: 'no-store', // the spec's no-cache policy for metadata documents
       signal: ac.signal,
     });
     if (res.status !== 200) {

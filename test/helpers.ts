@@ -5,7 +5,7 @@ import { b64u, sha256 } from '../src/crypto';
 
 export const env = rawEnv as unknown as Env;
 export const ORIGIN = 'https://gw.example.workers.dev';
-export const ADMIN = 'test-admin-secret-0123456789abcdefghijkl';
+export const ADMIN = 'test-admin-secret-0123456789abcdefghijklmnopqrstuv';
 export const CALLBACK = 'https://client.example.com/oauth/callback';
 export const UPSTREAM = 'https://upstream.example.net/mcp';
 
@@ -29,12 +29,12 @@ export async function pkce() {
 type Handler = (req: Request) => Response | Promise<Response>;
 /** Global fetch mock (the worker runs in the test isolate). Unknown hosts fail loudly. */
 export function mockFetch(routes: Record<string, Handler>) {
-  const seen: Array<{ url: string; method: string; redirect: string; headers: Headers; body: string }> = [];
+  const seen: Array<{ url: string; method: string; redirect: string; cache: string | undefined; headers: Headers; body: string; signal: AbortSignal }> = [];
   const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const req = new Request(input as RequestInfo, init);
     // Read the body here, inside the worker's I/O context.
     const body = req.body ? await req.clone().text() : '';
-    seen.push({ url: req.url, method: req.method, redirect: req.redirect, headers: new Headers(req.headers), body });
+    seen.push({ url: req.url, method: req.method, redirect: req.redirect, cache: (init as RequestInit | undefined)?.cache ?? req.cache, headers: new Headers(req.headers), body, signal: req.signal });
     const h = routes[new URL(req.url).host];
     if (!h) throw new TypeError(`unmocked fetch to ${req.url}`);
     return h(req);
