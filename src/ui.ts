@@ -55,7 +55,7 @@ export interface PageOptions {
 export function htmlPage(lang: Lang, title: string, body: string, o: PageOptions = {}): Response {
   const nonce = randomToken(16);
   const script = o.script ? `<script nonce="${nonce}">${SCRIPT}</script>` : '';
-  const doc = `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>${esc(title)}</title><style nonce="${nonce}">${CSS}</style></head><body><main>${body}<p id="live" class="hint" role="status" aria-live="polite"></p></main>${script}</body></html>`;
+  const doc = `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="same-origin"><title>${esc(title)}</title><style nonce="${nonce}">${CSS}</style></head><body><main>${body}<p id="live" class="hint" role="status" aria-live="polite"></p></main>${script}</body></html>`;
   const formAction = ["'self'", ...(o.formTargets ?? [])].join(' ');
   const scriptSrc = o.script ? ` script-src 'nonce-${nonce}';` : '';
   return new Response(doc, {
@@ -64,7 +64,8 @@ export function htmlPage(lang: Lang, title: string, body: string, o: PageOptions
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'content-language': lang,
-      'referrer-policy': 'no-referrer',
+      // same-origin, not no-referrer: no-referrer makes browsers send `Origin: null` on our own form posts.
+      'referrer-policy': 'same-origin',
       'x-content-type-options': 'nosniff',
       'x-frame-options': 'DENY',
       'x-robots-tag': 'noindex, nofollow',
@@ -120,11 +121,8 @@ export const CUSTOM_ROWS = 5;
 
 /** Values that are safe to show again after a failed submission. Secrets are never part of it. */
 export interface Retained {
-  url: string | null;
-  urlDropped: boolean;
   authType: AuthType;
   cf: boolean;
-  headerNames: string[];
 }
 
 export interface FieldError {
@@ -157,7 +155,7 @@ export function consentPage(v: ConsentView): Response {
   const L = (k: Msg) => esc(t(lang, k));
   const errs = v.errors ?? [];
   const errFor = (f: string) => errs.find((e) => e.field === f);
-  const r: Retained = v.retained ?? { url: null, urlDropped: false, authType: 'none', cf: false, headerNames: [] };
+  const r: Retained = v.retained ?? { authType: 'none', cf: false };
   const redirect = new URL(v.redirectUri);
 
   const input = (name: string, label: string, type: 'text' | 'password' | 'url', opts: { hint?: string; value?: string; required?: boolean; ac?: string } = {}) => {
@@ -170,15 +168,17 @@ export function consentPage(v: ConsentView): Response {
       : '';
     return `<label for="${name}">${esc(label)}</label><div class="with-btn"><input id="${name}" name="${name}" type="${type}" autocomplete="${opts.ac ?? 'off'}" spellcheck="false" autocapitalize="off"${opts.value ? ` value="${esc(opts.value)}"` : ''}${opts.required ? ' required' : ''}${e || rowErr ? ' aria-invalid="true"' : ''}${described ? ` aria-describedby="${described}"` : ''}>${reveal}</div>${opts.hint ? `<p class="hint" id="${name}-hint">${esc(opts.hint)}</p>` : ''}${e ? `<p class="ferr" id="${name}-err">${esc(e.message)}</p>` : ''}`;
   };
+  const authErr = errFor('auth_none');
   const radio = (value: AuthType, label: Msg) =>
-    `<label class="choice"><input type="radio" id="auth_${value}" name="auth_type" value="${value}"${r.authType === value ? ' checked' : ''}> ${L(label)}</label>`;
+    `<label class="choice"><input type="radio" id="auth_${value}" name="auth_type" value="${value}"${r.authType === value ? ' checked' : ''}${authErr ? ' aria-invalid="true" aria-describedby="auth-err"' : ''}> ${L(label)}</label>`;
   const headerRow = (i: number) => {
     const e = errFor(`h${i}`);
-    return `<div class="row"><div>${input(`h${i}_name`, `${t(lang, 'auth.headerName')} ${i}`, 'text', { value: r.headerNames[i - 1] ?? '' })}</div><div>${input(`h${i}_value`, `${t(lang, 'auth.headerValue')} ${i}`, 'password')}</div></div>${e ? `<p class="ferr" id="h${i}-err">${esc(e.message)}</p>` : ''}`;
+    return `<div class="row"><div>${input(`h${i}_name`, `${t(lang, 'auth.headerName')} ${i}`, 'text')}</div><div>${input(`h${i}_value`, `${t(lang, 'auth.headerValue')} ${i}`, 'password')}</div></div>${e ? `<p class="ferr" id="h${i}-err">${esc(e.message)}</p>` : ''}`;
   };
 
   const badge = v.kind === 'dcr' ? 'badge.dcr' : v.checked ? 'badge.cimdChecked' : 'badge.cimdUnchecked';
   const note = v.kind === 'dcr' ? 'note.dcr' : v.checked ? 'note.cimdChecked' : 'note.cimdUnchecked';
+  const progress = v.kind === 'cimd' ? `<p class="card" role="note">${L(v.askUpstream ? 'progress.step2' : 'progress.step1')}</p>` : '';
   const summary = errs.length
     ? `<div class="summary" role="alert" tabindex="-1"><p class="err">${L('err.summary')}</p><ul>${errs
       .map((e) => (e.field ? `<li><a href="#${/^h\d$/.test(e.field) ? `${e.field}_name` : e.field}">${esc(e.message)}</a></li>` : `<li>${esc(e.message)}</li>`))
@@ -189,10 +189,9 @@ export function consentPage(v: ConsentView): Response {
 
   const upstream = v.askUpstream
     ? `<section class="card" aria-labelledby="s2"><h2 id="s2">${L('step.upstream')}</h2>
-${input('upstream_url', t(lang, 'upstream.label'), 'url', { hint: t(lang, 'upstream.hint'), value: r.url ?? '', required: true, ac: 'url' })}
-${r.urlDropped ? `<p class="hint">${L('upstream.dropped')}</p>` : ''}</section>
+${input('upstream_url', t(lang, 'upstream.label'), 'url', { hint: t(lang, 'upstream.hint'), required: true, ac: 'off' })}</section>
 <fieldset><legend>${L('step.auth')}</legend>
-${radio('none', 'auth.none')}${radio('bearer', 'auth.bearer')}${radio('basic', 'auth.basic')}
+${radio('none', 'auth.none')}${radio('bearer', 'auth.bearer')}${radio('basic', 'auth.basic')}${authErr ? `<p class="ferr" id="auth-err">${esc(authErr.message)}</p>` : ''}
 <div class="f-bearer">${input('bearer_token', t(lang, 'auth.bearer'), 'password', { hint: t(lang, 'auth.bearerHint') })}</div>
 <div class="f-basic row"><div>${input('basic_user', t(lang, 'auth.user'), 'text')}</div><div>${input('basic_pass', t(lang, 'auth.pass'), 'password')}</div></div>
 </fieldset>
@@ -200,7 +199,7 @@ ${radio('none', 'auth.none')}${radio('bearer', 'auth.bearer')}${radio('basic', '
 <label class="choice"><input type="checkbox" id="cf_access" name="cf_access" value="1"${r.cf ? ' checked' : ''}> ${L('auth.cf')}</label>
 <div class="f-cf row"><div>${input('cf_client_id', 'CF-Access-Client-Id', 'password')}</div><div>${input('cf_client_secret', 'CF-Access-Client-Secret', 'password')}</div></div>
 <p class="lbl">${L('auth.custom')}</p>${headerRow(1)}
-<details${r.headerNames.slice(1).some(Boolean) || errs.some((e) => /^h[2-9]$/.test(e.field ?? '')) ? ' open' : ''}><summary>${L('auth.more')}</summary>${Array.from({ length: CUSTOM_ROWS - 1 }, (_, i) => headerRow(i + 2)).join('')}</details>
+<details${errs.some((e) => /^h[2-9]$/.test(e.field ?? '')) ? ' open' : ''}><summary>${L('auth.more')}</summary>${Array.from({ length: CUSTOM_ROWS - 1 }, (_, i) => headerRow(i + 2)).join('')}</details>
 <p class="hint">${L('auth.limits')}</p>
 </fieldset>
 <section class="card warn" aria-labelledby="s4"><h2 id="s4">${L('step.review')}</h2><p>${L('review.body')}</p></section>`
@@ -208,6 +207,7 @@ ${radio('none', 'auth.none')}${radio('bearer', 'auth.bearer')}${radio('basic', '
 
   const body = `<div class="top"><h1>${L('authorize.title')}</h1>${langForm}</div>
 ${summary}
+${progress}
 <section class="card" aria-labelledby="s1"><h2 id="s1">${L('step.client')}</h2>
 <p>${L('client.returnTo')}</p><p class="host">${esc(redirect.host)}<span class="badge${v.checked && v.kind === 'cimd' ? '' : ' warn'}">${L(badge)}</span></p>
 <dl>
@@ -223,7 +223,7 @@ ${v.noAuth ? `<p class="card warn" role="note">${L('noauth.consent')}</p>` : ''}
 ${v.askSecret ? `<section class="card" aria-labelledby="si"><h2 id="si">${L('step.signin')}</h2>${input('admin_secret', t(lang, 'admin.label'), 'password', { hint: t(lang, 'admin.hint'), required: true, ac: 'current-password' })}</section>` : ''}
 ${upstream}
 <div class="actions">
-<button class="primary" type="submit" name="action" value="${v.askUpstream ? 'authorize' : 'verify'}" data-busy="${L(v.askUpstream ? 'authorize.busy' : 'verify.busy')}">${L(v.askUpstream ? 'authorize.button' : 'verify.button')}</button>
+<button class="primary" type="submit" name="action" value="${v.askUpstream ? 'authorize' : 'verify'}" data-busy="${L(v.askUpstream ? 'authorize.busy' : 'verify.busy')}">${L(v.askUpstream ? 'authorize.button' : v.askSecret ? 'verify.button' : 'verify.buttonCheck')}</button>
 <button type="submit" name="action" value="cancel" formnovalidate>${L('cancel.button')}</button>
 </div></form>`;
   // The callback origin may only become a form target once it is known to belong to the client.

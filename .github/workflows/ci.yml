@@ -25,3 +25,24 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+  # Real browsers against the built Worker in workerd over local HTTPS (e2e/harness.ts).
+  # The consent page is only proven usable by a real browser: unit tests cannot see Origin: null.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, mobile-chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.project == 'mobile-chromium' && 'chromium' || matrix.project }}
+      - run: npm run build
+      - run: npx playwright test --project=${{ matrix.project }}

@@ -91,7 +91,8 @@ function callback(redirectUri: string, params: Record<string, string | null>): R
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== null) q.set(k, v);
   const location = `${redirectUri}${redirectUri.includes('?') ? '&' : '?'}${q}`;
-  return new Response(null, { status: 303, headers: { location, ...NO_STORE } });
+  // The callback URL carries the code: never send the consent page URL along as a Referer.
+  return new Response(null, { status: 303, headers: { location, 'referrer-policy': 'no-referrer', ...NO_STORE } });
 }
 
 async function loadDcrClient(c: Ctx, clientId: string): Promise<{ info: ClientInfo; secretHash: string | null } | null> {
@@ -181,12 +182,13 @@ export async function authorizeGet(c: Ctx): Promise<Response> {
   }
 
   const rawState = params.get('state') ?? null;
-  const state = rawState !== null && rawState.length <= 1024 ? rawState : null;
+  // RFC 6749 Appendix A.5: state is VSCHAR. Bounding it here keeps the transaction within LIMITS.tx.
+  const state = rawState !== null && /^[\x20-\x7e]{0,1024}$/.test(rawState) ? rawState : null;
   // Errors go back to the client only once its redirect URI is known to be registered for it.
   const fail = (error: string, description: string) =>
     client ? callback(redirectUri, { error, error_description: description, state, iss: c.issuer }) : messagePage(c.lang, 'cannot.title', description, 400);
 
-  if (rawState !== null && state === null) return fail('invalid_request', 'state is too long');
+  if (rawState !== null && state === null) return fail('invalid_request', 'state must be at most 1024 printable ASCII characters');
   if (params.get('response_type') !== 'code') return fail('unsupported_response_type', 'response_type must be code');
   const mode = params.get('response_mode');
   if (mode !== undefined && mode !== 'query') return fail('invalid_request', 'only response_mode=query is supported');
@@ -215,43 +217,53 @@ export async function authorizeGet(c: Ctx): Promise<Response> {
 
 /**
  * Builds the upstream from the consent form. Exactly one Authorization scheme (none / Bearer / Basic);
- * the Access service token and custom headers may be added. On failure returns field errors plus the
- * values that are safe to show again: never a secret, never a URL that may carry one.
+ * the Access service token and custom headers may be added. Credentials are used byte for byte as typed:
+ * a value HTTP would alter (leading/trailing whitespace) is an error, never silently changed. On failure
+ * only the auth choice and the Access checkbox are shown again: no URL, header name or secret.
  */
 function upstreamFromForm(form: Map<string, string>, c: Ctx): Upstream | { errors: FieldError[]; retained: Retained } {
-  const v = (k: string) => (form.get(k) ?? '').trim();
+  const v = (k: string) => form.get(k) ?? '';
   const L = (k: Msg, vars: Record<string, string> = {}) => t(c.lang, k, vars);
   const errors: FieldError[] = [];
   const headers: Upstream['headers'] = [];
-  const add = (field: string, name: string, value: string) => {
+  const edge = /^\s|\s$/;
+  const add = (field: string, name: string, value: string, raw = value) => {
+    if (edge.test(raw)) return void errors.push({ field, message: L('err.edgeSpace') });
     const bad = checkHeaders([{ name, value }]);
     if (typeof bad === 'string') errors.push({ field, message: L('err.header', { detail: bad }) });
     else headers.push(...bad);
   };
 
-  const rawUrl = v('upstream_url');
+  // The URL parser drops surrounding whitespace anyway; trimming it changes nothing that is sent.
+  const rawUrl = v('upstream_url').trim();
   const selfHost = new URL(c.origin).hostname;
   const url = checkPublicHttpsUrl(rawUrl, selfHost, c.cfg.upstreamAllowlist);
   if (!url) {
     errors.push({ field: 'upstream_url', message: checkPublicHttpsUrl(rawUrl, selfHost) ? L('err.allowlist') : L('err.url') });
   }
 
-  // Forms without auth_type (older pages, scripts) send whatever fields are filled; the page always sends it.
-  const explicit = form.has('auth_type');
   const requested = form.get('auth_type');
-  const authType: AuthType = requested === 'bearer' || requested === 'basic' ? requested : 'none';
-  if (!explicit || authType === 'bearer') {
-    if (v('bearer_token')) add('bearer_token', 'authorization', `Bearer ${v('bearer_token')}`);
-    else if (explicit) errors.push({ field: 'bearer_token', message: L('err.bearerEmpty') });
+  const authType: AuthType | null = requested === 'none' || requested === 'bearer' || requested === 'basic' ? requested : null;
+  if (authType === null) errors.push({ field: 'auth_none', message: L('err.authType') });
+  if (authType === 'bearer') {
+    if (v('bearer_token')) add('bearer_token', 'authorization', `Bearer ${v('bearer_token')}`, v('bearer_token'));
+    else errors.push({ field: 'bearer_token', message: L('err.bearerEmpty') });
   }
-  if (!explicit || authType === 'basic') {
-    if (v('basic_user').includes(':')) errors.push({ field: 'basic_user', message: L('err.basicColon') });
-    else if (v('basic_user') || v('basic_pass')) {
-      const bytes = new TextEncoder().encode(`${v('basic_user')}:${v('basic_pass')}`);
-      add('basic_user', 'authorization', `Basic ${btoa(String.fromCharCode(...bytes))}`);
-    } else if (explicit) errors.push({ field: 'basic_user', message: L('err.basicEmpty') });
+  if (authType === 'basic') {
+    const user = v('basic_user');
+    const pass = v('basic_pass');
+    const bytes = new TextEncoder().encode(`${user}:${pass}`);
+    if (user.includes(':')) errors.push({ field: 'basic_user', message: L('err.basicColon') });
+    else if (!user && !pass) errors.push({ field: 'basic_user', message: L('err.basicEmpty') });
+    // Base64 grows by 4/3: this keeps the header within checkHeaders' 2048 characters.
+    else if (bytes.length > 1500) errors.push({ field: 'basic_user', message: L('err.basicTooLong') });
+    else {
+      let s = '';
+      for (const b of bytes) s += String.fromCharCode(b);
+      add('basic_user', 'authorization', `Basic ${btoa(s)}`);
+    }
   }
-  const cf = explicit ? v('cf_access') === '1' : !!(v('cf_client_id') || v('cf_client_secret'));
+  const cf = v('cf_access') === '1';
   if (cf) {
     if (!v('cf_client_id') || !v('cf_client_secret')) errors.push({ field: v('cf_client_id') ? 'cf_client_secret' : 'cf_client_id', message: L('err.cfBoth') });
     else {
@@ -259,11 +271,9 @@ function upstreamFromForm(form: Map<string, string>, c: Ctx): Upstream | { error
       add('cf_client_secret', 'cf-access-client-secret', v('cf_client_secret'));
     }
   }
-  const names: string[] = [];
   for (let i = 1; i <= CUSTOM_ROWS; i++) {
     const name = v(`h${i}_name`);
     const value = v(`h${i}_value`);
-    names.push(name.length <= 64 ? name : '');
     if (!name && !value) continue;
     if (!name || !value) errors.push({ field: `h${i}`, message: L('err.headerBoth', { n: String(i) }) });
     else add(`h${i}`, name, value);
@@ -278,24 +288,17 @@ function upstreamFromForm(form: Map<string, string>, c: Ctx): Upstream | { error
       errors.push({ field: null, message: L('err.tooLarge') });
     }
   }
-  // Query strings, fragments, userinfo and token-like path segments may carry a secret: never echo those.
-  const risky = /[?#@]/.test(rawUrl) || rawUrl.split('/').slice(3).some((s) => s.length >= 20 && /\d/.test(s) && /[A-Za-z]/.test(s));
-  return {
-    errors,
-    retained: {
-      url: rawUrl && !risky && rawUrl.length <= 2048 ? rawUrl : null,
-      urlDropped: risky,
-      authType: explicit ? authType : v('basic_user') || v('basic_pass') ? 'basic' : v('bearer_token') ? 'bearer' : 'none',
-      cf,
-      headerNames: names,
-    },
-  };
+  return { errors, retained: { authType: authType ?? 'none', cf } };
 }
 
 /** POST /authorize: lang (re-render), cancel, verify (CIMD, after admin auth) or authorize (issue code). */
 export async function authorizePost(c: Ctx): Promise<Response> {
+  // Browsers send Origin on every form POST (our pages use Referrer-Policy: same-origin, so it is never
+  // `null` for our own forms). `null` and foreign origins are refused; Fetch Metadata, when present, must agree.
+  // A request with neither header is not from a browser, so it carries no victim's cookie to forge with.
   const origin = c.request.headers.get('origin');
-  if (origin !== null && origin !== c.origin) return local(c, 'err.crossSite', 403);
+  const site = c.request.headers.get('sec-fetch-site');
+  if ((origin !== null && origin !== c.origin) || (site !== null && site !== 'same-origin')) return local(c, 'err.crossSite', 403);
   if (mediaType(c.request) !== 'application/x-www-form-urlencoded') return local(c, 'err.formOnly', 415);
   if (await rateLimited(c, 'authorize')) return local(c, 'err.tooMany', 429);
   const text = await readBody(c.request, LIMITS.consentBody);
@@ -308,6 +311,13 @@ export async function authorizePost(c: Ctx): Promise<Response> {
   if (!cookie || !(await secretEquals(cookie, tx.csrf))) return local(c, 'err.noCookie', 403, true);
   if (tx.mode !== (await authBinding(c))) return local(c, 'err.modeChanged', 409, true);
 
+  // Access: every POST (language switch and cancel included) must come from the identity bound at GET.
+  if (c.cfg.authMode === 'access') {
+    const current = await accessSubject(c.exec);
+    if (!current) return local(c, 'err.accessRequired', 403);
+    if (current !== tx.sub) return local(c, 'err.accessChanged', 403, true);
+  }
+
   const action = form.get('action');
   if (action === 'lang') return renderConsent(c, tx);
   if (action === 'cancel') {
@@ -319,15 +329,10 @@ export async function authorizePost(c: Ctx): Promise<Response> {
   }
 
   let sub = tx.sub;
-  if (c.cfg.authMode === 'access') {
-    const current = await accessSubject(c.exec);
-    if (!current) return local(c, 'err.accessRequired', 403);
-    // Bound at GET: a different Access identity cannot finish someone else's transaction.
-    if (current !== tx.sub) return local(c, 'err.accessChanged', 403, true);
-  } else if (c.cfg.authMode === 'none') {
+  if (c.cfg.authMode === 'none') {
     // No admin check by configuration; the explicit approval below (CSRF cookie, origin, button) still applies.
     sub = 'anonymous';
-  } else if (sub === null) {
+  } else if (c.cfg.authMode === 'secret' && sub === null) {
     // Compared byte for byte as UTF-8: no trimming or Unicode normalization on either side.
     if (!(await secretEquals(form.get('admin_secret') ?? '', c.cfg.adminSecret!))) {
       return renderConsent(c, tx, { errors: [{ field: 'admin_secret', message: t(c.lang, 'err.admin') }], status: 401 });
@@ -501,7 +506,7 @@ async function exchangeCode(c: Ctx, form: Map<string, string>, auth: ClientAuth)
     await stub.consumeCode(idx, auth.clientId, bind, t0, null, null);
     return invalidGrant();
   }
-  const p = codeClaims(await unseal(await codePayloadKey(c.cfg.tokenKey, code), 'code', row.payload, 16384), { iss: c.issuer, aud: c.resource, now: t0 });
+  const p = codeClaims(await unseal(await codePayloadKey(c.cfg.tokenKey, code), 'code', row.payload, LIMITS.code), { iss: c.issuer, aud: c.resource, now: t0 });
   if (!p || p.cid !== auth.clientId || p.am !== auth.method || p.ru !== redirectUri) return invalidGrant();
 
   const g: GrantBase = { aud: c.resource, sub: p.sub, cid: p.cid, am: p.am, gid: p.gid, up: p.up };

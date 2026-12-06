@@ -52,8 +52,8 @@ describe('MCP proxy', () => {
   });
 
   it('never routes by label and keeps two connections apart', async () => {
-    const a = await connect('/mcp/a', { upstream_url: 'https://a.example.net/x' });
-    const b = await connect('/mcp/b', { upstream_url: 'https://b.example.net/y', h1_name: 'x-key', h1_value: 'kb' });
+    const a = await connect('/mcp/a', { upstream_url: 'https://a.example.net/x', auth_type: 'none' });
+    const b = await connect('/mcp/b', { upstream_url: 'https://b.example.net/y', auth_type: 'none', h1_name: 'x-key', h1_value: 'kb' });
     const m = mockFetch({ 'a.example.net': () => jsonRes({}), 'b.example.net': () => jsonRes({}) });
     await Promise.all([mcp(a.access, {}, '/mcp/a'), mcp(b.access, {}, '/mcp/b')]);
     const byHost = Object.fromEntries(m.seen.map((r) => [new URL(r.url).host, r]));
@@ -196,8 +196,8 @@ describe('upstream caching (#1)', () => {
   });
 
   it('keeps credentials of two grants for the same upstream URL apart', async () => {
-    const a = await connect('/mcp', { upstream_url: `https://${UP_HOST}/mcp`, h1_name: 'x-api-key', h1_value: 'key-a' });
-    const b = await connect('/mcp', { upstream_url: `https://${UP_HOST}/mcp`, h1_name: 'x-api-key', h1_value: 'key-b' });
+    const a = await connect('/mcp', { upstream_url: `https://${UP_HOST}/mcp`, auth_type: 'none', h1_name: 'x-api-key', h1_value: 'key-a' });
+    const b = await connect('/mcp', { upstream_url: `https://${UP_HOST}/mcp`, auth_type: 'none', h1_name: 'x-api-key', h1_value: 'key-b' });
     const m = mockFetch({ [UP_HOST]: () => jsonRes({}) });
     await mcp(a.access);
     await mcp(b.access);

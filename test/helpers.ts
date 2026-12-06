@@ -76,10 +76,10 @@ export async function startAuthorize(clientId: string, rp = '/mcp', extra: Recor
 
 export function submit(rp: string, s: { tx: string; cookie: string }, fields: Record<string, string>, headers: Record<string, string> = {}) {
   const init = form({ tx: s.tx, ...fields });
-  return call(`/authorize${rp}`, { ...init, headers: { ...init.headers, cookie: s.cookie, origin: ORIGIN, ...headers } });
+  return call(`/authorize${rp}`, { ...init, headers: { ...init.headers, cookie: s.cookie, origin: ORIGIN, 'sec-fetch-site': 'same-origin', ...headers } });
 }
 
-export const UPSTREAM_FIELDS = { upstream_url: UPSTREAM, bearer_token: 'upstream-secret-token', h1_name: 'X-Api-Key', h1_value: 'upstream-api-key' };
+export const UPSTREAM_FIELDS = { upstream_url: UPSTREAM, auth_type: 'bearer', bearer_token: 'upstream-secret-token', h1_name: 'X-Api-Key', h1_value: 'upstream-api-key' };
 
 /** Runs consent for a DCR client and returns the authorization code. */
 export async function authorizeDcr(clientId: string, rp = '/mcp', fields: Record<string, string> = UPSTREAM_FIELDS) {

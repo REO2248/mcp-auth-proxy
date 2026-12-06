@@ -161,3 +161,17 @@ test('the installed wrangler still behaves as this script assumes', () => {
     'Secrets already provided (e.g. via --secrets-file)',
   ]) assert.ok(cli.includes(needle), needle);
 });
+
+// #19: a deploy (Git push, Deploy button rebuild or npm run deploy) must never change or drop the
+// operator's dashboard variables, e.g. turn AUTH_MODE=access into the password-less default.
+test('wrangler.jsonc keeps dashboard variables across deploys', () => {
+  const raw = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8');
+  const config = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, ''));
+  assert.equal(config.keep_vars, true);
+  assert.equal(config.vars, undefined, 'vars in the config override dashboard values on every deploy');
+  for (const env of Object.values(config.env ?? {})) assert.equal(env.vars, undefined);
+  // What keep_vars means in the installed Wrangler: plain-text and JSON variables are kept.
+  const cli = readFileSync(new URL('../node_modules/wrangler/wrangler-dist/cli.js', import.meta.url), 'utf8');
+  assert.ok(cli.includes('keepVars: Boolean(args.keepVars || config.keep_vars)'));
+  assert.ok(cli.includes('keep_bindings.push("plain_text", "json")'));
+});

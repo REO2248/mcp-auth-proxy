@@ -1,6 +1,6 @@
 {
   "name": "mcp-auth-proxy",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "One Cloudflare Worker that adds OAuth to any remote MCP server protected by static HTTP headers.",
   "license": "MIT",
@@ -11,7 +11,8 @@
     "test": "vitest run && node --test scripts/deploy.test.mjs",
     "build": "wrangler deploy --dry-run --outdir dist",
     "deploy": "node scripts/deploy.mjs",
-    "check": "npm run typecheck && npm run lint && npm test && npm run build"
+    "check": "npm run typecheck && npm run lint && npm test && npm run build",
+    "test:e2e": "npm run build && playwright test"
   },
   "cloudflare": {
     "bindings": {
@@ -26,6 +27,8 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.10.3",
     "@cloudflare/workers-types": "5.20261201.1",
+    "@playwright/test": "1.65.1",
+    "miniflare": "5.20261201.0-beta",
     "typescript": "6.0.3",
     "vitest": "4.1.12",
     "wrangler": "4.171.0"
