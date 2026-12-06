@@ -2,7 +2,7 @@ import { type Tx, accessClaims, codeClaims, refreshClaims, txClaims } from './cl
 import { type ClientInfo, type AuthMethod, isCimdClientId, isValidRedirectUri, parseDcrRequest, resolveCimdClient } from './clients';
 import { type Config, type Env, LIMITS, ROTATE_CONFIDENTIAL_REFRESH, TTL } from './config';
 import { b64u, codePayloadKey, hmacHex, purposeKey, randomToken, seal, secretEquals, sha256, sha256Hex, timingSafeEqual, unseal } from './crypto';
-import { NO_STORE, getCookie, json, mediaType, oauthError, parseForm, readBody } from './http';
+import { NO_STORE, getCookie, json, mediaType, oauthError, parseForm, parseParams, rawParam, readBody, strictFormDecode } from './http';
 import { type Lang, type Msg, pickLang, t } from './i18n';
 import { type Upstream, checkHeaders, checkPublicHttpsUrl } from './net';
 import { endpointUrl, issuerFor, rawTarget, resourceMatches } from './resource';
@@ -147,9 +147,12 @@ function local(c: Ctx, key: Msg, status = 400, restart = false, vars: Record<str
 }
 
 async function renderConsent(c: Ctx, tx: Tx, extra: { errors?: FieldError[]; retained?: Retained; status?: number } = {}): Promise<Response> {
+  const sealed = await sealTx(c, tx);
+  // Measured, not estimated: a transaction openTx would refuse is never handed out (and no state is lost).
+  if (sealed.length > LIMITS.tx) return local(c, 'err.txTooLarge', 400, false, { n: String(tx.st?.length ?? 0) });
   return consentPage({
     lang: c.lang,
-    tx: await sealTx(c, tx),
+    tx: sealed,
     action: endpointUrl(c.origin, 'authorize', c.rp),
     resource: c.resource,
     clientId: tx.cid,
@@ -166,10 +169,13 @@ async function renderConsent(c: Ctx, tx: Tx, extra: { errors?: FieldError[]; ret
 
 /** GET /authorize: syntax and registration checks only. Unknown CIMD documents are fetched after admin auth. */
 export async function authorizeGet(c: Ctx): Promise<Response> {
-  const params = parseForm(rawTarget(c.request.url).query ?? '');
-  if (!params) return local(c, 'err.dupParams');
-  const clientId = params.get('client_id') ?? '';
-  const redirectUri = params.get('redirect_uri') ?? '';
+  const query = rawTarget(c.request.url).query ?? '';
+  const { params, repeated } = parseParams(query);
+  if (repeated.has('client_id') || repeated.has('redirect_uri')) return local(c, 'err.dupParams');
+  // RFC 6749 §3.1: a parameter sent without a value is treated as omitted (state is the exception below).
+  const get = (k: string) => params.get(k) || undefined;
+  const clientId = get('client_id') ?? '';
+  const redirectUri = get('redirect_uri') ?? '';
   if (!clientId || clientId.length > 2048) return local(c, 'err.noClientId');
   if (!isValidRedirectUri(redirectUri)) return local(c, 'err.badRedirect');
 
@@ -181,23 +187,31 @@ export async function authorizeGet(c: Ctx): Promise<Response> {
     client = { ...reg.info, redirectUris: [redirectUri] }; // the tx carries only the verified URI
   }
 
-  const rawState = params.get('state') ?? null;
-  // RFC 6749 Appendix A.5: state is VSCHAR. Bounding it here keeps the transaction within LIMITS.tx.
-  const state = rawState !== null && /^[\x20-\x7e]{0,1024}$/.test(rawState) ? rawState : null;
+  // state is opaque (RFC 6749 §4.1.1) and goes back exactly as decoded (§4.1.2), whatever its length or
+  // characters (URLSearchParams re-encodes it, so the Location header stays plain ASCII). An empty value
+  // is echoed too. A value that cannot be returned exactly is a local error: a callback without it is worse.
+  const rawState = rawParam(query, 'state');
+  const state = rawState === undefined ? null : strictFormDecode(rawState);
+  const badState = (reason: string) => local(c, 'err.state', 400, false, { n: String(rawState?.length ?? 0), reason });
+  if (repeated.has('state')) return badState('sent more than once');
+  if (rawState !== undefined && state === null) return badState('not valid UTF-8');
   // Errors go back to the client only once its redirect URI is known to be registered for it.
   const fail = (error: string, description: string) =>
     client ? callback(redirectUri, { error, error_description: description, state, iss: c.issuer }) : messagePage(c.lang, 'cannot.title', description, 400);
 
-  if (rawState !== null && state === null) return fail('invalid_request', 'state must be at most 1024 printable ASCII characters');
-  if (params.get('response_type') !== 'code') return fail('unsupported_response_type', 'response_type must be code');
-  const mode = params.get('response_mode');
+  // RFC 8707 lets resource repeat; this server issues tokens for exactly one resource.
+  if (repeated.has('resource')) return fail('invalid_target', `this authorization server only issues tokens for ${c.resource}`);
+  const dup = ['response_type', 'response_mode', 'code_challenge', 'code_challenge_method', 'scope'].find((k) => repeated.has(k));
+  if (dup) return fail('invalid_request', `${dup} must not be repeated`);
+  if (get('response_type') !== 'code') return fail('unsupported_response_type', 'response_type must be code');
+  const mode = get('response_mode');
   if (mode !== undefined && mode !== 'query') return fail('invalid_request', 'only response_mode=query is supported');
-  if (params.get('code_challenge_method') !== 'S256') return fail('invalid_request', 'PKCE with code_challenge_method=S256 is required');
-  const challenge = params.get('code_challenge') ?? '';
+  if (get('code_challenge_method') !== 'S256') return fail('invalid_request', 'PKCE with code_challenge_method=S256 is required');
+  const challenge = get('code_challenge') ?? '';
   if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return fail('invalid_request', 'code_challenge must be a base64url SHA-256 value');
-  const resource = params.get('resource');
+  const resource = get('resource');
   if (resource !== undefined && !resourceMatches(resource, c.origin, c.rp)) return fail('invalid_target', `this authorization server only issues tokens for ${c.resource}`);
-  if (!scopeOk(params.get('scope'))) return fail('invalid_scope', 'supported scopes: mcp:access offline_access');
+  if (!scopeOk(get('scope'))) return fail('invalid_scope', 'supported scopes: mcp:access offline_access');
 
   // Access mode: the page itself sits behind Access, so the identity must already be present.
   let sub: string | null = null;
@@ -211,7 +225,7 @@ export async function authorizeGet(c: Ctx): Promise<Response> {
     iat: t0, exp: t0 + TTL.tx, client, sub,
   };
   const res = await renderConsent(c, tx);
-  res.headers.append('set-cookie', setCookie(c, tx));
+  if (res.status === 200) res.headers.append('set-cookie', setCookie(c, tx));
   return res;
 }
 
@@ -470,15 +484,24 @@ function tokenResponse(access: { token: string; expiresIn: number }, refresh: st
 
 const invalidGrant = (d = 'the grant is invalid, expired or revoked') => oauthError('invalid_grant', d);
 
+/** Token/revoke body: repeating a parameter this endpoint reads is an error, unknown ones are ignored (OAuth 2.1 §3.2). */
+function controlForm(c: Ctx, text: string | null, known: string[]): Map<string, string> | Response {
+  if (text === null) return oauthError('invalid_request', 'the request body is too large');
+  const { params, repeated } = parseParams(text);
+  // RFC 8707 lets resource repeat; this issuer serves exactly one resource.
+  if (repeated.has('resource')) return oauthError('invalid_target', `this issuer only serves ${c.resource}`);
+  const dup = known.find((k) => repeated.has(k));
+  return dup ? oauthError('invalid_request', `${dup} must not be repeated`) : params;
+}
+
 export async function token(c: Ctx): Promise<Response> {
   if (mediaType(c.request) !== 'application/x-www-form-urlencoded') return oauthError('invalid_request', 'use application/x-www-form-urlencoded');
   if (await rateLimited(c, 'token')) return oauthError('temporarily_unavailable', 'too many requests', 429);
-  const text = await readBody(c.request, LIMITS.controlBody);
-  const form = text === null ? null : parseForm(text);
-  if (!form) return oauthError('invalid_request', 'malformed, oversized or repeated parameters');
+  const form = controlForm(c, await readBody(c.request, LIMITS.controlBody), ['grant_type', 'code', 'code_verifier', 'redirect_uri', 'refresh_token', 'scope', 'client_id', 'client_secret']);
+  if (form instanceof Response) return form;
   const auth = await authenticateClient(c, form);
   if (auth instanceof Response) return auth;
-  const resource = form.get('resource');
+  const resource = form.get('resource') || undefined;
   if (resource !== undefined && !resourceMatches(resource, c.origin, c.rp)) return oauthError('invalid_target', `this issuer only serves ${c.resource}`);
 
   const grantType = form.get('grant_type');
@@ -524,7 +547,7 @@ async function refreshGrant(c: Ctx, form: Map<string, string>, auth: ClientAuth)
   const t0 = now();
   const r = refreshClaims(await unseal(await purposeKey(c.cfg.tokenKey, 'refresh'), 'refresh', presented, LIMITS.token), { iss: c.issuer, aud: c.resource, now: t0 });
   if (!r || r.cid !== auth.clientId || r.am !== auth.method) return invalidGrant();
-  const scope = form.get('scope');
+  const scope = form.get('scope') || undefined;
   if (scope !== undefined && (!scopeOk(scope) || !scope.split(' ').includes('mcp:access'))) return oauthError('invalid_scope', 'scope may only repeat mcp:access');
 
   const g: GrantBase = { aud: c.resource, sub: r.sub, cid: r.cid, am: r.am, gid: r.gid, up: r.up };
@@ -541,9 +564,8 @@ async function refreshGrant(c: Ctx, form: Map<string, string>, auth: ClientAuth)
 export async function revoke(c: Ctx): Promise<Response> {
   if (mediaType(c.request) !== 'application/x-www-form-urlencoded') return oauthError('invalid_request', 'use application/x-www-form-urlencoded');
   if (await rateLimited(c, 'revoke')) return oauthError('temporarily_unavailable', 'too many requests', 429);
-  const text = await readBody(c.request, LIMITS.controlBody);
-  const form = text === null ? null : parseForm(text);
-  if (!form) return oauthError('invalid_request', 'malformed, oversized or repeated parameters');
+  const form = controlForm(c, await readBody(c.request, LIMITS.controlBody), ['token', 'token_type_hint', 'client_id', 'client_secret']);
+  if (form instanceof Response) return form;
   const auth = await authenticateClient(c, form);
   if (auth instanceof Response) return auth;
   const tok = form.get('token');

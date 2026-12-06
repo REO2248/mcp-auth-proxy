@@ -1,7 +1,7 @@
-# MCP Auth Proxy — 仕様 (v1.2.1)
+# MCP Auth Proxy — 仕様 (v1.3.0)
 
 - 状態: 実装済み・自動テスト済み。**実機（ChatGPT / Gemini App / Claude Web、Cloudflare 本番環境）は未検証**（§17）。
-- 位置付け: 本書が正。初期の実装指示書（v0、非公開）からの変更点と根拠は §16.1、公開後のレビュー（GitHub Issue #1〜#14）による v1.1 の変更は §16.2、`TOKEN_KEY` の自動生成と任意の `ADMIN_SECRET`（Issue #16）による v1.2 の変更は §16.3、実ブラウザでの不具合と全体レビュー（Issue #18〜#24）による v1.2.1 の変更は §16.4。
+- 位置付け: 本書が正。初期の実装指示書（v0、非公開）からの変更点と根拠は §16.1、公開後のレビュー（GitHub Issue #1〜#14）による v1.1 の変更は §16.2、`TOKEN_KEY` の自動生成と任意の `ADMIN_SECRET`（Issue #16）による v1.2 の変更は §16.3、実ブラウザでの不具合と全体レビュー（Issue #18〜#24）による v1.2.1 の変更は §16.4、Gemini の `state` 拒否と一次資料による再レビュー（Issue #26）による v1.3.0 の変更は §16.5。
 - 基準: MCP 2026-07-28（Authorization / Client Registration / Streamable HTTP）と、2025 系の Streamable HTTP クライアント。OAuth 2.1 draft、RFC 6749 / 6750 / 7009 / 7591 / 7636 / 8414 / 8707 / 9207 / 9700 / 9728。
 
 ## 1. 製品定義
@@ -25,7 +25,7 @@
 | MCP URL（resource） | issuer | AS metadata | エンドポイント |
 |---|---|---|---|
 | `<origin>/mcp` | `<origin>` | `/.well-known/oauth-authorization-server` | `/authorize/mcp` `/token/mcp` `/register/mcp` `/revoke/mcp` |
-| `<origin>/mcp/<label>` | `<origin>/oauth/mcp/<label>` | `/.well-known/oauth-authorization-server/oauth/mcp/<label>` | `/authorize/mcp/<label>` など |
+| `<origin>/mcp/<label>` | `<origin>/oauth/mcp/<label>` | `/.well-known/oauth-authorization-server/oauth/mcp/<label>`（RFC 8414）。同じ文書・同じ issuer を `/oauth/mcp/<label>/.well-known/oauth-authorization-server` でも返す（issuer の末尾に付ける方式。Google の資料はこの形だけを挙げ、404 なら他を試さない）。OpenID Connect の discovery は返さない | `/authorize/mcp/<label>` など |
 
 - PRM（RFC 9728）は `/.well-known/oauth-protected-resource/mcp[/<label>]`。互換のため root の `/.well-known/oauth-protected-resource` は `/mcp` の PRM を返す。
 - 動的 issuer は事前登録なしで、同じ Worker・同じコードから生成する。ラベルは接続を区別するための不透明な名前で、**上流の選択にもパスの付加にも使わない**。上流 URL はトークンからのみ決まる。
@@ -54,7 +54,8 @@
 
 - URL 形式の `client_id`（https、パスあり、userinfo・fragment・dot segment なし）を Client ID Metadata Document として扱う。
 - **未認証の段階では取得しない**。管理者認証と CSRF の検証を終えた後（§6 の POST 1）にだけ取得する。取得条件: 公開 HTTPS 宛先の検査（§10）、GET、`redirect: manual` で 3xx は拒否、Cookie や認証ヘッダーを付けない、5 秒でタイムアウト、32 KiB まで（ストリームで計測）、`application/json` / `+json` のみ。
-- 検証: `client_id` が URL と完全一致すること、`redirect_uris` に要求中の redirect URI が含まれること、`response_types` に `code` が含まれること、`grant_types` に `authorization_code` が含まれること（未対応の grant は無視して対応分だけ採用）。認証方式は `none` に限る。`token_endpoint_auth_method` または `token_endpoint_auth_methods_supported` に `none` があれば `none` を選ぶ（ChatGPT の文書は `none` と `private_key_jwt` の両方を載せている）。`none` がなければ拒否する。公開文書に書かれた共有 secret は信用しない。
+- `client_id` の URL（CIMD draft-03 §3）: `https`、`/` 以外のパスが必須、userinfo・fragment・dot segment（`%2e` を含む）は禁止、ポートとクエリは許す。文字列そのものが識別子で、正規化しない（`https://host:443/c` と `https://host/c` は別）。取得時の宛先検査（§10）は別に適用する（443 以外のポートは取得しない）。
+- 検証: `client_id` が URL と完全一致すること、`redirect_uris` に要求中の redirect URI が含まれること、`response_types` に `code` が含まれること、`grant_types` に `authorization_code` が含まれること（未対応の grant は無視して対応分だけ採用）。認証方式は `none` に限る（CIMD draft-03 §5）。`token_endpoint_auth_method` と `token_endpoint_auth_methods_supported` がどちらもなければ `none`。複数形があればそれが正で、単数形は複数形に含まれていなければならない。形式の誤り（配列でない、空、文字列以外）、共有 secret の方式（`client_secret_basic` / `_post` / `_jwt`）の宣言、`client_secret` の記載は拒否。宣言に `none` がなければ（例: `private_key_jwt` のみ）拒否し、public client に格下げしない。ChatGPT の文書（単数 `private_key_jwt`、複数 `["none","private_key_jwt"]`）は `none` で受け付ける。
 - **キャッシュしない**。MCP の "SHOULD cache metadata respecting HTTP cache headers" からの意図的な逸脱で、理由は文書を取得するのが認可時の一度だけだから。
 - 検証済みの登録内容（client_id、redirect URI、認証方式、refresh の可否）は grant に固定する。refresh では再取得しない。文書の変更や撤回（410 など）が既存の grant を自動的に失効させることはない（revoke するか鍵を交換する）。
 - 許可する CIMD URL を制限する設定は設けていない（v1 の範囲外）。
@@ -73,10 +74,12 @@
 1. **GET `/authorize<rp>`**（クエリのみ。パラメーターの重複は拒否）
    - `client_id` と `redirect_uri` を検証する。DCR のクライアントは登録内容（issuer 一致）と redirect URI を照合する。CIMD のクライアントは構文だけを見る。
    - クライアントと redirect URI が確定する前のエラーはローカルに表示し、確定した後のエラーは `error`・`state`・`iss` を付けて callback に返す。
-   - 検証項目: `response_type=code`、`response_mode` は query のみ、PKCE `S256`（43 文字の base64url）、resource、scope、`state` は印字可能な ASCII（RFC 6749 の VSCHAR）で 1024 文字まで。空の `state` も値として扱い、そのまま返す。
+   - 検証項目: `response_type=code`、`response_mode` は query のみ、PKCE `S256`（43 文字の base64url）、resource、scope。値が空のパラメーターは送られなかったものとして扱う（RFC 6749 §3.1）。未知のパラメーターは繰り返されても無視する（OAuth 2.1 draft-17 §3.1）。`client_id` / `redirect_uri` の繰り返しはローカルのエラー、それ以外の読むパラメーターの繰り返しは `invalid_request`、`resource` の繰り返しは `invalid_target`（RFC 8707 は繰り返しを許すが、issuer ごとに resource は一つ）。
+   - `state`: 不透明な値（RFC 6749 §4.1.1）として、form デコードした値をそのまま返す（§4.1.2、§4.1.2.1）。長さ・文字種の独自上限は設けない（RFC 6749 の文法は `1*VSCHAR` だが、範囲外の値でも URLSearchParams で再エンコードすれば安全に返せるため、互換性を優先する実装上の選択）。空の `state` も値として扱いそのまま返す（RFC 6749 §3.1 は空の値を省略扱いとするが、返しても害はなく、文字列で比べるクライアントと整合する）。`+`・`%2B`・`%25`・空白・`&`・`=` は WHATWG の form デコードの意味のまま往復し、trim・二重デコード・正規化・切り詰めはしない。そのまま返せない値（2 回送られた、UTF-8 として不正）はローカルのエラーとし、`state` を欠いた callback は送らない。表示するのは送信時の長さと理由だけ。
+   - サイズ: 値はすべて認可 URL から来る。Cloudflare Workers の URL 上限 16 KB（`LIMITS.url`）に収まる要求は、最悪の JSON エスケープ（URL の 1 バイトが最大 2 バイト）と検証済みクライアント情報の複製、JWE の 4/3 を見込んだ `LIMITS.tx`（80 KiB）に収まる。さらに発行前に封をした transaction の長さを実測し、超えればローカルのエラー（`state` の長さを表示）にする。
    - 短命（10 分）の transaction を JWE（目的 `tx`）で作る。中身は issuer、開始時の認証設定（`access`、`none`、または `secret:` と `HMAC(HKDF(TOKEN_KEY,"auth-config"), ADMIN_SECRET)`）、client_id、redirect URI、code_challenge、state、transaction ID、CSRF 値、発行時刻と期限、検証済みのクライアント情報（DCR の場合）、管理者の subject（Access モードでは GET の時点の identity）。transaction ごとの Cookie `mcpap_tx_<id>`（`HttpOnly; Secure; SameSite=Lax; Path=/authorize<rp>; Max-Age=600`）に CSRF 値を入れる。
 2. **POST 1（action=verify、CIMD のみ）**
-   - 同一 origin の検証（`Origin` ヘッダーがあれば自 origin と一致必須で `null` も拒否。`Sec-Fetch-Site` があれば `same-origin` 必須。どちらもない要求はブラウザ以外からで、被害者の Cookie を伴わない）、form 形式のみ、本文 96 KiB まで、transaction の復号と期限・issuer、Cookie の定数時間照合、管理者認証。ここまで通ってから CIMD を取得・検証する。
+   - 同一 origin の検証（`Origin` ヘッダーがあれば自 origin と一致必須で `null` も拒否。`Sec-Fetch-Site` があれば `same-origin` 必須。どちらもない要求はブラウザ以外からで、被害者の Cookie を伴わない）、form 形式のみ、本文 128 KiB まで、transaction の復号と期限・issuer、Cookie の定数時間照合、管理者認証。ここまで通ってから CIMD を取得・検証する。
    - 検証済みのクライアントと実際の redirect host を表示する画面を、更新した transaction とともに返す。
 3. **POST 2（action=authorize）**
    - 同じ検査に加え、上流 URL と上流ヘッダーを受け取る。DCR の場合は管理者認証も同じ POST で行う。
@@ -117,7 +120,7 @@
 - **アクセストークン**: `iss aud sub cid gid jti scp iat exp up`。15 分で、grant の絶対期限を超えない。`scp` に `mcp:access` が無ければ `403 insufficient_scope`。
 - **refresh token**: `iss aud sub cid am gid jti gen iat exp(=grant の絶対期限) up`。idle は 30 日、絶対期限は 90 日。DO 側で現在の世代番号と SHA-256 digest を compare-and-swap する。
   - **public client（`none`）**: 毎回 rotation し、猶予は設けない。世代の古い本物の token が提示されたら family 全体を revoke する（RFC 9700 §4.14.2、MCP の "MUST rotate"）。同時に refresh されても成功は一つだけ。
-  - **confidential client**: 現行は同じく rotation する（`ROTATE_CONFIDENTIAL_REFRESH = true`）。対象クライアントが rotation しない refresh を必要とすることが実機で確認できた場合に限り、クライアント認証と grant への束縛を前提として rotation なしに切り替えられる（DO の処理は実装・テスト済み）。public client を例外扱いにすることはない。
+  - **confidential client**: rotation しない（`ROTATE_CONFIDENTIAL_REFRESH = false`、v1.3.0 から）。同じ refresh token を返し、idle 期限（30 日）を延長する。根拠: Google の MCP OAuth 資料が「refresh token を rotation せず、同じ token を返して期限を延ばす」ことを求めており、rotation すると応答の喪失や並行 refresh でリプレイ検出が働き接続が切れる。RFC 9700 §4.14.2 と OAuth 2.1 draft-17 §4.3.1 が rotation（または sender-constraining）を求めるのは public client だけ。token はクライアント認証と grant に束縛され、client secret なしでは使えず、grant の 90 日の上限も変わらない。public client を例外扱いにすることはない。
   - 偽造された token、別のクライアント、別の issuer / audience、未来の世代番号による要求は拒否するだけで、正当な grant を壊さない。
 - **revocation（RFC 7009）**: クライアント認証が必須。そのクライアントの refresh token なら grant を revoke する。そのクライアントのアクセストークンなら `unsupported_token_type`（ステートレスなので個別には失効できない）。不明・期限切れ・他者の token には同じ `200` を返す。
 - **即時失効はできない**: 発行済みのアクセストークンは最大 15 分有効なままで、進行中のストリームもその期限で打ち切られる。緊急時は上流側で資格情報を失効させるか、`TOKEN_KEY` を交換する（全接続の再認可が必要）。
@@ -175,7 +178,7 @@
 - **エラーの変換**（JSON-RPC の id は捏造しない。固定の `error` コードで返す）:
   - 上流 401 / 403 → `502 upstream_auth_error`
   - 3xx → `502 upstream_redirect`
-  - JSON / SSE 以外の content type → `502 upstream_bad_response`（`upstream_status` 付き）
+  - 2xx で JSON / SSE 以外の content type → `502 upstream_bad_response`（`upstream_status` 付き）。4xx / 5xx で JSON / SSE 以外の本文なら、状態コードはそのまま返し本文と content type を落とす（v1.3.0。例: GET の stream を持たない上流の `405 text/plain`）
   - ネットワークエラー → `502 upstream_unreachable`
   - タイムアウト → `504`
   - 202 / 204 / 205 / 304 と、その他の正当な status（429 と Retry-After を含む）はそのまま返す。204 / 205 / 304 は本文を捨てる。
@@ -184,7 +187,7 @@
 
 - **任意設定**: Workers Rate Limiting binding `RATE_LIMITER`（`period` は 10 秒か 60 秒）。キーは `HMAC(rate 鍵, 用途|CF-Connecting-IP)` で、IP をそのまま保存しない。`/authorize` の POST、`/token`、`/register`、`/revoke` に適用する。制限は Cloudflare のロケーションごとの近似値で、全体での厳密な上限ではない。Free プランでの可否が未確認なので、標準の `wrangler.jsonc` には含めていない（README の手順で追加する）。
 - **常に有効**:
-  - 本文サイズの上限: 制御系 32 KiB（refresh token と percent-encoding した CIMD の client_id が収まる大きさ）、同意フォーム 96 KiB（transaction と、Secret の上限 5 KiB の `ADMIN_SECRET` と上流の入力を percent-encoding しても収まる大きさ）、MCP 16 MiB。
+  - 本文サイズの上限: 制御系 32 KiB（refresh token と percent-encoding した CIMD の client_id が収まる大きさ）、同意フォーム 128 KiB（transaction（80 KiB）と、Secret の上限 5 KiB の `ADMIN_SECRET` と上流の入力を percent-encoding しても収まる大きさ）、MCP 16 MiB。
   - 入力長の上限。
   - DCR の匿名登録の受け入れ制御（§5.3）と未使用登録の 7 日 TTL。1 件の登録は DO への 1 回の呼び出しで、処理量は入力サイズの上限で抑える。
   - transaction の 10 分期限。
@@ -272,10 +275,10 @@
 | 認可コード | 上流情報を含む JWE を callback URL に載せる | opaque な code と、DO の一時暗号文（120 秒） | callback URL の長さと履歴へのリスク |
 | grant の絶対期限 | 180 日 | 90 日 | 設計レビューで合意 |
 | CIMD | 未知のホストは二段階で、キャッシュあり、host の許可リスト | すべて管理者認証の後に取得、キャッシュなし、許可リストなし | 汎用性を保ち、未認証の fetch をゼロにする。MCP の CIMD キャッシュは SHOULD |
-| CIMD の認証方式 | `private_key_jwt` が必須なら拒否 | `none` があれば `none` を選ぶ | ChatGPT の `client.json`（`token_endpoint_auth_methods_supported: ["none","private_key_jwt"]`） |
+| CIMD の認証方式 | `private_key_jwt` が必須なら拒否 | 宣言がなければ `none`、宣言に `none` があれば `none`、なければ拒否 | CIMD draft-03 §5。ChatGPT の `client.json`（`token_endpoint_auth_methods_supported: ["none","private_key_jwt"]`） |
 | DCR の未対応 grant | 厳格に検証 | 対応分だけで登録 | RFC 7591 §2 / §3.2.1 |
 | DCR の期限 | 365 日 | 未使用は 7 日、使用済みは grant の期限まで延長 | 匿名登録による資源枯渇の抑止と、refresh を壊さないこと |
-| refresh | rotation のみ | public client は厳格、confidential client は条件付きで rotation なしを選べる | RFC 9700 §4.14.2、MCP の "public clients MUST rotate" |
+| refresh | rotation のみ | public client は厳格に rotation、confidential client は rotation なし（v1.3.0） | RFC 9700 §4.14.2、MCP の "public clients MUST rotate"、Google の MCP OAuth 資料（rotation しないこと） |
 | redirect の拒否 | `redirect: error`（新しいフラグ）を想定 | `redirect: manual` で 3xx を拒否 | 安定した API で十分。`fetch_redirect_error` が既定で有効になるのは compatibility_date 2026-12-22 以降 |
 | DoH | 任意の防御層 | 実装しない | fetch との TOCTOU を解消できないため |
 | レート制限 | DO に保存 | 任意の Rate Limiting binding | DO への書き込みでは Free 枠を守れない。binding は DO への書き込み不要 |
@@ -328,22 +331,37 @@
 | #23 OAuth | 空の `state`、`state` を VSCHAR に、サイズ上限の整合（tx 32 KiB・token 16 KiB・code 24 KiB・制御系 32 KiB・同意フォーム 96 KiB）、Access の identity をすべての POST で最初に確認、CIMD 取得で identity を要求 | 既存の token はそのまま有効（上限を広げただけ） |
 | #24 デプロイスクリプトとテスト | Windows では一時ファイルの `0600` が効かず、ユーザーごとの `%TEMP%` の ACL に依存することを明記。CI に実ブラウザのジョブを追加 | — |
 
+### 16.5 v1.2.1 から v1.3.0（Gemini の `state` 拒否と一次資料による再レビュー、GitHub Issue #26）
+
+| 項目 | 変更 | 規範・根拠 | 未確認 |
+|---|---|---|---|
+| `state` | 1024 文字の VSCHAR 上限を廃止。そのまま返せない値はローカルのエラー。エラーの callback でも元の `state` を返す | RFC 6749 §4.1.1・§4.1.2・§4.1.2.1（MUST: 受け取った値そのもの）、App. A.5（文法のみ、長さなし）。OAuth 2.1 draft-17 §1.7.1（受け取る値の長さを仮定しては MUST NOT、8000 octet の request-line に収まる値を SHOULD）。Cloudflare Workers の URL 上限 16 KB | 実際の Gemini の `state` の長さ・文字種 |
+| サイズの予算 | `LIMITS.tx` 32→80 KiB、同意フォーム 96→128 KiB、発行前に transaction を実測 | 16 KB の URL からの最悪値をテストで固定（`test/review.test.ts`、`test/compat.test.ts`、実ブラウザで 16 KiB の URL） | 本番の 16 KB 境界 |
+| discovery | issuer の末尾に付けた metadata のパスを追加（同じ issuer） | RFC 8414 §3.3（issuer の一致は MUST）。Google の資料（末尾に付ける形のみ、404 後は推測しない）。MCP 2026-07-28 の探索順（RFC 8414 の挿入が先頭） | 実際の Gemini の探索順 |
+| パラメーター | 未知は無視、空は省略扱い、`resource` の繰り返しは `invalid_target` | OAuth 2.1 draft-17 §3.1・§3.2（MUST ignore unrecognized）、RFC 6749 §3.1、RFC 8707 | — |
+| CIMD | 認証方式の既定と拒否、`client_id` を正規化しない | CIMD draft-03 §3・§5 | — |
+| refresh | confidential client は rotation しない | Google の資料、RFC 9700 §4.14.2、OAuth 2.1 draft-17 §4.3.1 | 実際の Gemini の登録方式（DCR の既定は `client_secret_basic`） |
+| MCP データプレーン | 上流の HTTP エラー（4xx/5xx）で MCP 以外の本文なら、状態コードだけを返し本文を落とす（以前は 502） | MCP 2026-07-28 Streamable HTTP（GET を提供しないサーバーは 405 を SHOULD） | — |
+| 維持した選択 | `redirect_uri` は認可要求とトークン要求で必須（RFC 6749 §4.1.3。OAuth 2.1 draft-17 §10.2 は OAuth 2.0 互換として強制を許す）。resource の `:443` 付きや末尾 `/` は別物（MCP は末尾 `/` なしを推奨）。grant 90 日・idle 30 日・access 15 分は変更しない（Google は refresh の寿命を指定していない） | — | OAuth 2.1 のみのクライアント（token 要求で `redirect_uri` を省く）は未確認 |
+
+既存の token・鍵・接続はそのまま有効（上限は広げただけ。confidential client の既存 refresh token は次回から同じ token が返る）。
+
 ## 17. 検証状況
 
-- **実ブラウザ（`npm run test:e2e`、CI では Chromium・モバイル版 Chromium・Firefox・WebKit）**: ビルドした Worker を Miniflare でローカル workerd の HTTPS として動かし、プロキシへのブラウザの通信は一切差し替えない（Worker の外向き fetch だけを模擬の上流と CIMD 文書に向ける）。パスワードあり・なし・Access（Miniflare の Access 模擬）、DCR と CIMD、なし・Bearer・Basic（UTF-8）・Service Token・複数のカスタムヘッダー、入力エラーと再入力、言語切り替え、戻るボタン、cancel、JavaScript 無効、長い URL と state、別の origin・別サイト・sandbox からの送信の拒否、callback の code → PKCE 交換 → tools/list・tools/call → 上流が受け取ったヘッダー → refresh → revoke、gzip の上流。callback はブラウザが実際に遷移を始めたこと（CSP の form-action で止まらないこと）で確認する。
-- **自動（`npm test`、workerd 上の 149 件と、模擬 wrangler に対する `scripts/deploy.mjs` と `wrangler.jsonc` の 14 件。デプロイスクリプトの分岐（新規・事前作成・既存・移行・消失・失敗・曖昧な出力・Worker 名の上書き・引数の拒否・一時ファイルの削除・鍵を出力しないこと）、任意の Unicode・短い・空白だけ・空の `ADMIN_SECRET`、`none` での CSRF / Origin / PKCE / redirect / CIMD の維持、認証設定の変更による transaction の無効化、Access の fail closed を含む。v1 の時点で `wrangler dev`（実 workerd）でも登録→認可→交換→refresh→リプレイ検出を手動確認）**:
+- **実ブラウザ（`npm run test:e2e`、CI では Chromium・モバイル版 Chromium・Firefox・WebKit）**: ビルドした Worker を Miniflare でローカル workerd の HTTPS として動かし、プロキシへのブラウザの通信は一切差し替えない（Worker の外向き fetch だけを模擬の上流と CIMD 文書に向ける）。パスワードあり・なし・Access（Miniflare の Access 模擬）、DCR と CIMD、なし・Bearer・Basic（UTF-8）・Service Token・複数のカスタムヘッダー、入力エラーと再入力、言語切り替え、戻るボタン、cancel、JavaScript 無効、長い URL と state、Gemini と同じ形の流れ（`/mcp/devin` の DCR、Google 形の callback、`client_secret_basic`、1025〜8192 文字のランダムな `state`、16 KiB の URL いっぱいの `state`、cancel とエラーでの `state` の往復、UTF-8 として不正な `state` のローカル表示）、MCP 公式 TypeScript SDK（1.32.2、開発用依存のみ）のクライアントによる discovery・DCR・PKCE・トークン交換・initialize・tools/list・tools/call・refresh（`/mcp` は public、`/mcp/devin` は confidential）、別の origin・別サイト・sandbox からの送信の拒否、callback の code → PKCE 交換 → tools/list・tools/call → 上流が受け取ったヘッダー → refresh → revoke、gzip の上流。callback はブラウザが実際に遷移を始めたこと（CSP の form-action で止まらないこと）で確認する。
+- **自動（`npm test`、workerd 上の 163 件と、模擬 wrangler に対する `scripts/deploy.mjs` と `wrangler.jsonc` の 14 件。デプロイスクリプトの分岐（新規・事前作成・既存・移行・消失・失敗・曖昧な出力・Worker 名の上書き・引数の拒否・一時ファイルの削除・鍵を出力しないこと）、任意の Unicode・短い・空白だけ・空の `ADMIN_SECRET`、`none` での CSRF / Origin / PKCE / redirect / CIMD の維持、認証設定の変更による transaction の無効化、Access の fail closed を含む。v1 の時点で `wrangler dev`（実 workerd）でも登録→認可→交換→refresh→リプレイ検出を手動確認）**:
   - canonical パス、resource の一致判定、SSRF 用ホスト判定、ヘッダー判定、JWE の改ざん・目的違い・鍵違い・余分な header、claims の形式・寿命・旧鍵、RFC 7636 のテストベクター、設定の fail closed と診断
   - DCR・CIMD（ChatGPT 形式を含む）の正常系と拒否系、匿名登録の受け入れ制御、CSRF、Origin、管理者認証、Access の identity 固定とモード変更、transaction の再利用と期限、cancel
   - 認可画面: 認証方式の組み合わせ、欄ごとのエラー、秘密を戻さないこと、クエリ付き URL を戻さないこと、エスケープ、ラベル、CSP、言語の選択
-  - code の文脈束縛とリプレイ時の revoke（一致しない提示では revoke しない）・同時交換・期限、issuer 間での流用、refresh の rotation・リプレイ・同時実行・idle 期限、confidential client の認証方式と downgrade、revocation
+  - code の文脈束縛とリプレイ時の revoke（一致しない提示では revoke しない）・同時交換・期限、issuer 間での流用、refresh の rotation・リプレイ・同時実行・idle 期限、confidential client の rotation なし、`state` の往復（seed 固定の乱数で 1〜4096 文字、`+`・`%`・`&`・`=`・空白・非 ASCII・制御文字を含む）と 16 KB の URL での最悪サイズ、パラメーターの繰り返しと空の値、CIMD の認証方式の組み合わせと `client_id` の規則、confidential client の認証方式と downgrade、revocation
   - DO 内に秘密も生 IP も残らないこと、登録の延長と期限の競合、alarm の時期と GC、データプレーンが DO にアクセスしないこと
   - 上流ヘッダーの漏洩防止、`cache: no-store`、レスポンスヘッダーの除去、上流 401/403/3xx/HTML/ネットワークエラー、202/204/205/429、SSE の逐次転送、切断時の abort、完了後のタイマー解除、ヘッダー待ち中の期限、期限によるストリーム終了、実際の workerd fetch による gzip の解凍、解凍できない本文の拒否、二つの上流を混線させないこと、最大サイズの要求
-- **未検証（実機が必要）**: [docs/verification.md](docs/verification.md) と GitHub Issue #9・#14 を参照。ChatGPT / Gemini App / Claude Web での接続・refresh・再認可、Free プランでの Deploy ボタン（空の `ADMIN_SECRET` 欄、初回ビルドでの `TOKEN_KEY` 生成、ビルドのトークン権限、Worker 名の上書き）と CPU 時間、実アカウントでの `npm run deploy`、Rate Limiting binding の Free での可否、workers.dev でのパス単位の Access 保護、Workers の private network への到達性、本番での gzip / br 応答と切断時のキャンセル、本物の Cloudflare Access、支援技術での認可画面、パスワードマネージャーの自動入力、実際のクライアントの callback URL の長さ。
+- **未検証（実機が必要）**: [docs/verification.md](docs/verification.md) と GitHub Issue #9・#14 を参照。ChatGPT / Gemini App / Claude Web での接続・refresh・再認可、Free プランでの Deploy ボタン（空の `ADMIN_SECRET` 欄、初回ビルドでの `TOKEN_KEY` 生成、ビルドのトークン権限、Worker 名の上書き）と CPU 時間、実アカウントでの `npm run deploy`、Rate Limiting binding の Free での可否、workers.dev でのパス単位の Access 保護、Workers の private network への到達性、本番での gzip / br 応答と切断時のキャンセル、本物の Cloudflare Access、支援技術での認可画面、パスワードマネージャーの自動入力、実際のクライアントの callback URL の長さ、実際の Gemini の `state` と探索順と登録方式、本番の 16 KB の URL 境界。
 
 ## 18. 参照
 
 - MCP 2026-07-28: Authorization、Client Registration、Authorization Server Discovery、Security Considerations、Streamable HTTP（modelcontextprotocol.io/specification/2026-07-28/…）
 - RFC 6749、6750、7009、7516、7591、7636、8414、8707、9207、9700、9728、9110、5869。OAuth 2.1 draft。CIMD draft（draft-ietf-oauth-client-id-metadata-document）
 - Cloudflare: Workers limits、Durable Objects SQLite storage / pricing、compatibility flags（`global_fetch_strictly_public`）、changelog 2026-11-28（`redirect: "error"`）、Deploy buttons、Cloudflare Access for Workers（`ctx.access`）、Rate Limiting binding
-- ChatGPT: developers.openai.com/plugins/build/auth、chatgpt.com/oauth/client.json。Gemini: support.google.com/gemini/answer/17209137、developers.google.com/connected-apps/mcp/oauth。Claude: support.claude.com（custom connectors）
+- ChatGPT: developers.openai.com/plugins/build/auth、chatgpt.com/oauth/client.json。Gemini: support.google.com/gemini/answer/17209137、developers.google.com/connected-apps/mcp/oauth。Claude: claude.com/docs/connectors/building/authentication。RFC 6749（§3.1・§4.1・§10.12・§10.14）、OAuth 2.1 draft-ietf-oauth-v2-1-17（2026-10-31）、CIMD draft-ietf-oauth-client-id-metadata-document-03（2026-11-02）、Cloudflare Workers limits（URL 16 KB）
 - cloudflare/workers-oauth-provider（MIT、参考のみ）

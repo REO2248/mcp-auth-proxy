@@ -34,14 +34,46 @@ export async function readBody(req: Request, max: number): Promise<string | null
   return readLimited(req.body, max);
 }
 
-/** Parses application/x-www-form-urlencoded. Repeated parameters are refused (RFC 6749 §3.1). */
-export function parseForm(text: string): Map<string, string> | null {
-  const out = new Map<string, string>();
+/**
+ * Parses application/x-www-form-urlencoded: the first value of each name, and the names that repeat.
+ * RFC 6749 §3.1 forbids repeating a parameter, but unrecognized ones MUST be ignored (OAuth 2.1 §3.1),
+ * so callers decide which repeats are errors.
+ */
+export function parseParams(text: string): { params: Map<string, string>; repeated: Set<string> } {
+  const params = new Map<string, string>();
+  const repeated = new Set<string>();
   for (const [k, v] of new URLSearchParams(text)) {
-    if (out.has(k)) return null;
-    out.set(k, v);
+    if (params.has(k)) repeated.add(k);
+    else params.set(k, v);
   }
-  return out;
+  return { params, repeated };
+}
+
+/** Our own forms: any repeated field is refused. */
+export function parseForm(text: string): Map<string, string> | null {
+  const { params, repeated } = parseParams(text);
+  return repeated.size ? null : params;
+}
+
+/**
+ * Raw (still encoded) value of `name` in a query, or undefined. Used where a value must be echoed
+ * exactly: URLSearchParams turns invalid UTF-8 into U+FFFD, so the decoded value alone cannot tell.
+ */
+export function rawParam(query: string, name: string): string | undefined {
+  for (const pair of query.split('&')) {
+    const i = pair.indexOf('=');
+    if (new URLSearchParams(`${i < 0 ? pair : pair.slice(0, i)}=`).keys().next().value === name) return i < 0 ? '' : pair.slice(i + 1);
+  }
+  return undefined;
+}
+
+/** WHATWG form decoding (`+` is space, a `%` not followed by two hex digits is literal), but null for invalid UTF-8. */
+export function strictFormDecode(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw.replace(/\+/g, '%20').replace(/%(?![0-9A-Fa-f]{2})/g, '%25'));
+  } catch {
+    return null;
+  }
 }
 
 export function getCookie(req: Request, name: string): string | null {

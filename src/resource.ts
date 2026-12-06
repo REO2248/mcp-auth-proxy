@@ -35,6 +35,9 @@ export function parseRoute(path: string): Route {
   if ((m = new RegExp(`^/\\.well-known/oauth-protected-resource(${RP})$`).exec(path))) return { kind: 'prm', rp: m[1]! };
   if (path === '/.well-known/oauth-authorization-server') return { kind: 'asm', rp: '/mcp' };
   if ((m = new RegExp(`^/\\.well-known/oauth-authorization-server/oauth(${LABELED})$`).exec(path))) return { kind: 'asm', rp: m[1]! };
+  // Same document (same issuer) where Gemini looks: the suffix appended to the issuer path. Google's
+  // MCP OAuth guide lists only this form and does not try others after a 404. No OIDC discovery.
+  if ((m = new RegExp(`^/oauth(${LABELED})/\\.well-known/oauth-authorization-server$`).exec(path))) return { kind: 'asm', rp: m[1]! };
   return { kind: 'none' };
 }
 

@@ -12,7 +12,7 @@ A Cloudflare Worker that lets web MCP clients that require OAuth (ChatGPT, Gemin
 > **Experimental.** Implemented and covered by automated tests in a local Workers runtime (workerd) with mock upstreams. It has **not** been verified with real MCP clients or on a production Cloudflare account, and it has **not** had an independent security audit. Do not read this as a claim of verified security or compatibility.
 >
 > Not yet verified (checklist: [docs/verification.md](docs/verification.md), tracked in issues #9 and #14):
-> - Connecting, refreshing and re-authorizing from ChatGPT, Gemini App and Claude Web (especially Gemini with rotating refresh tokens).
+> - Connecting, refreshing and re-authorizing from ChatGPT, Gemini App and Claude Web. A user reported a successful ChatGPT connection with 1.2.1 (not verified by us). Gemini App refused to start with 1.2.1 because of the 1024-character `state` cap (issue #26, reproduced locally and fixed in 1.3.0); the fix awaits a retest with the real app. Claude Web is untested.
 > - **Deploying**: the Deploy button (whether it accepts an empty `ADMIN_SECRET` field, and whether its first build creates `TOKEN_KEY` as designed), `npm run deploy` against a real account, Workers Builds permissions and Worker-name overrides.
 > - **Free plan**: CPU time per request (10 ms limit), whether the Rate Limiting binding is available.
 > - **Cloudflare Access**: protecting only the `/authorize` path on a `workers.dev` host name.
@@ -152,13 +152,20 @@ Workers Free allows 100,000 requests per day and 10 ms CPU per request; SQLite D
 
 ### Client notes
 
-From official documentation (December 2026). **Not verified with the real clients.**
+From each vendor's official documentation (December 2026). What the proxy does for each point is covered by local tests; **behaviour with the real clients is not verified** (except where a user report is noted).
 
-| Client | Registration | Callback | Notes |
+| Client | Registration | Callback | What the documentation asks and what the proxy does |
 |---|---|---|---|
-| ChatGPT | Client ID Metadata Document (`https://chatgpt.com/oauth/client.json`) preferred, DCR supported | `https://chatgpt.com/connector_platform_oauth_redirect` | Cannot send API keys directly, so this proxy is needed. The proxy uses the `none` token-endpoint method the document offers. |
-| Gemini App | DCR (`registration_endpoint` required) or manually entered client details | `https://oauth-redirect.googleusercontent.com/r/...` | Google's developer documentation mentions not rotating refresh tokens; behaviour with this proxy's rotation is unverified (SPEC §8). |
-| Claude Web | CIMD / DCR / own client | `https://claude.ai/api/mcp/auth_callback` | If you can set an API key or custom header directly, you may not need this proxy. |
+| ChatGPT | Client ID Metadata Document (`https://chatgpt.com/oauth/client.json`) preferred, DCR supported | `https://chatgpt.com/connector_platform_oauth_redirect` | PKCE S256, `resource` in both requests, RFC 9207 `iss`. Its document lists `none` and `private_key_jwt`; the proxy uses `none`. A user reported a working connection with 1.2.1. |
+| Gemini App | DCR (`registration_endpoint` required) | `https://oauth-redirect.googleusercontent.com/r/...` | Looks for metadata at `<issuer>/.well-known/oauth-authorization-server` (appended to the issuer path) and does not try other paths after a 404: served since 1.3.0. Refresh tokens must **not** rotate: since 1.3.0 confidential clients (Gemini's DCR default `client_secret_basic`) get the same refresh token back. `state` is echoed whatever its length (issue #26). |
+| Claude Web | CIMD when the metadata lists `none`, otherwise DCR as a public client; or your own client | `https://claude.ai/api/mcp/auth_callback` | PKCE S256; requests the scopes from `WWW-Authenticate` and adds `offline_access` when listed (accepted); public refresh tokens rotate. Untested. If you can set an API key or custom header directly, you may not need this proxy. |
+
+### OAuth details that matter for compatibility
+
+- **`state`** is opaque: any value is returned exactly as decoded, whatever its length or characters, including an empty one, on success, cancel and every error sent back to the client. The only limit is the platform's: Cloudflare accepts URLs up to 16 KB, and every authorization request that fits is processed. A `state` that cannot be returned exactly (sent twice, or not valid UTF-8) or a request too large to carry is shown as an error on the proxy's page with the length and the reason only; the client never receives a callback without its `state`.
+- **Discovery**: authorization server metadata is served at the RFC 8414 location (`/.well-known/oauth-authorization-server/oauth/mcp/<label>`) and, with the same `issuer`, at `/oauth/mcp/<label>/.well-known/oauth-authorization-server` for clients that append the suffix (Gemini). OpenID Connect discovery is not served: this is not an OpenID Provider.
+- **Parameters**: unknown parameters are ignored, even repeated; a parameter sent empty counts as absent; repeating a parameter the proxy reads is `invalid_request`, and repeating `resource` is `invalid_target` (one resource per issuer).
+- **Client ID Metadata Documents** (draft 03): `none` is assumed only when the document declares no authentication method. A document that declares only methods the proxy lacks (for example only `private_key_jwt`) is refused, never treated as a public client. The `client_id` is compared as an exact string, so `https://host:443/c` and `https://host/c` are different clients.
 
 ### What the authorization page tells you — and what it doesn't
 
@@ -213,15 +220,15 @@ It applies per client IP (as an HMAC, never stored raw) to `POST /authorize`, `/
 ## Security model and limitations
 
 - **What is verified**: only automated tests, all offline.
-  - 149 tests run in local workerd with mock upstreams: OAuth flows, auth modes, replay handling, token schema and size limits, egress name checks, redirects, caching options, streaming, compression and UI escaping. Another 14 test the deploy script and `wrangler.jsonc` against a mocked wrangler.
-  - Real browsers (Chromium, Firefox, WebKit and a mobile Chromium profile) run the authorization page against the built Worker in local workerd over HTTPS: password, no-password and (emulated) Access modes, DCR and CIMD, every authentication type, errors, language switch, back button, cancel, JavaScript off, cross-site and sandboxed submissions, and the whole chain through token exchange, MCP calls, refresh and revocation.
+  - 163 tests run in local workerd with mock upstreams: OAuth flows, auth modes, replay handling, token schema and size limits, egress name checks, redirects, caching options, streaming, compression and UI escaping. Another 14 test the deploy script and `wrangler.jsonc` against a mocked wrangler.
+  - Real browsers (Chromium, Firefox, WebKit and a mobile Chromium profile) run the authorization page against the built Worker in local workerd over HTTPS: password, no-password and (emulated) Access modes, DCR and CIMD, every authentication type, errors, language switch, back button, cancel, JavaScript off, cross-site and sandboxed submissions, and the whole chain through token exchange, MCP calls, refresh and revocation. Also a Gemini-shaped flow (dynamic registration on a labelled URL, `state` values from 1025 characters up to a full 16 KiB URL) and the official MCP TypeScript SDK client.
   - Nothing has been verified on production Cloudflare, with real Cloudflare Access or with real clients.
 - **No admin password**: anyone who reaches the Worker can create connections and relay traffic through it (see [Deploy](#1-choose-an-admin-password-optional)). Existing connections stay private: their credentials live only inside the tokens their clients hold. The URL checks, size limits, registration admission, optional rate limiter and allowlist all still apply. Unauthenticated visitors can also make the Worker fetch a client's metadata document, one fetch per explicit "check" with the same URL checks. That is no more than the proxy itself allows.
 - **Admin password strength**: whatever you set is accepted. A weak password is no real protection, because there is no lockout and rate limiting is optional and approximate.
 - **Token contents**: access and refresh tokens carry the upstream URL and headers, encrypted. A stolen token works through the proxy until it expires. Whoever holds `TOKEN_KEY` can decrypt every token; there is no forward secrecy.
 - **The AI uses upstream permissions**: the client's AI can act with the credentials you entered. Use least-privilege upstream credentials.
 - **Revocation delay**: access tokens (15 min) are stateless and cannot be revoked individually; revocation stops refresh only. Streams also end at access-token expiry. In an emergency, revoke the upstream credential (most reliable) or rotate `TOKEN_KEY`.
-- **Refresh**: public clients rotate on every refresh; presenting an old refresh token revokes the whole family. Concurrent or retried refreshes may therefore require re-authorization (fails safe).
+- **Refresh**: public clients rotate on every refresh; presenting an old refresh token revokes the whole family. Concurrent or retried refreshes may therefore require re-authorization (fails safe). Confidential clients (with a client secret) get the same refresh token back and its 30-day idle period restarts, as Google requires; the token is useless without the client secret, and the grant still ends after 90 days.
 - **Code replay**: a reused authorization code revokes its grant only if it is presented with the original issuer, client, redirect URI and PKCE verifier; other presentations are rejected without side effects.
 - **Client metadata**: CIMD contents are checked once at authorization and fixed into the grant. Changing or withdrawing the document does not revoke existing grants.
 - **Storage retention**: expired rows are ignored immediately and deleted by an alarm shortly after their deadline (codes and transactions) or within an hour (registrations, grants) — not at an exact instant. Deleted rows can remain in Durable Object point-in-time recovery for up to 30 days; encrypted code payloads there need both `TOKEN_KEY` and the code.
@@ -240,6 +247,8 @@ It applies per client IP (as an HMAC, never stored raw) to `POST /authorize`, `/
 | `npm run deploy` stops with "Could not tell whether TOKEN_KEY already exists" | Sign in to the right account (`npx wrangler whoami`) with permission to edit Workers. Or set `TOKEN_KEY` by hand and deploy with wrangler directly. |
 | `npm run deploy` stops with "TOKEN_KEY is missing on this Worker" | The key was deleted. Follow [Recovering TOKEN_KEY](#how-token_key-is-created). |
 | The authorization page says "Submissions from another site are refused" | Versions up to 1.2.0 refused every browser (issue #18): update. Otherwise the form was sent from another site or from an embedded or sandboxed page; open the link from the client in a normal tab. |
+| Gemini returns to the app with `state must be at most 1024 printable ASCII characters`, then "The parameter "state" must be set" | Version 1.2.1 (issue #26): update. |
+| The authorization page says the app's `state` cannot be returned exactly, or the request is too large | Shown with the length and reason only. Nothing was sent back to the app. Try again; if it repeats, report it to the app's developer (and here, with the length and reason, never the value). |
 | The authorization page says the configuration changed | `ADMIN_SECRET` or `AUTH_MODE` changed while the page was open. Start the connection again from the client. |
 | "This client is not registered … or its registration expired" | Unused registrations are deleted after 7 days (or pushed out by newer anonymous registrations), or the client registered under another label. Remove and add the connector again. |
 | `invalid_client` "unknown or expired client; register again" at `/token` | Same as above: the client must register again. |
@@ -256,10 +265,12 @@ It applies per client IP (as an HMAC, never stored raw) to `POST /authorize`, `/
 npm ci
 npm run typecheck   # tsc (strict)
 npm run lint        # tsc with extra checks (unused code, implicit returns, …); there is no separate linter
-npm test            # Vitest in workerd (149 tests) + node --test for scripts/deploy.mjs and wrangler.jsonc (14 tests); offline
+npm test            # Vitest in workerd (163 tests) + node --test for scripts/deploy.mjs and wrangler.jsonc (14 tests); offline
 npm run build       # wrangler deploy --dry-run
 npx playwright install chromium firefox webkit   # once
-npm run test:e2e    # build, then real browsers against the Worker in local workerd (e2e/); offline
+npm run test:e2e    # build, then real browsers against the Worker in local workerd (e2e/); offline.
+                    # Includes the official MCP TypeScript SDK client (dev dependency only) doing
+                    # discovery, registration, token exchange, tool calls and refresh.
 ```
 
 To run locally, copy `.dev.vars.example` to `.dev.vars`, set `ADMIN_SECRET` (or leave it empty), add a `TOKEN_KEY` line as the file explains, and run `npx wrangler dev --local-protocol https` (plain http gets 421). `global_fetch_strictly_public` has no effect in local workerd.

@@ -31,15 +31,42 @@ export function isValidRedirectUri(s: unknown): s is string {
   }
 }
 
-/** A Client ID Metadata Document URL: https with a path, no userinfo, fragment or dot segments. */
+/**
+ * A Client ID Metadata Document URL (draft-ietf-oauth-client-id-metadata-document-03 §3): https, a
+ * path other than `/`, no userinfo, dot segments or fragment; a port and a query are allowed. The
+ * string is the identity and is never normalized: the document must repeat it exactly.
+ */
 export function isCimdClientId(id: string): boolean {
   if (!/^https:\/\//i.test(id) || id.length > 2048 || /[#\\\s]/.test(id)) return false;
+  const path = /^https:\/\/[^/?]*(\/[^?]*)?/i.exec(id)?.[1] ?? '';
+  // %2e counts too: URL parsers resolve it like a literal dot.
+  if (path === '' || path === '/' || /\/(\.|%2e){1,2}(\/|$)/i.test(path)) return false;
   try {
     const u = new URL(id);
-    return u.href === id && u.pathname !== '/' && !u.username && !u.password && !/\/\.\.?(\/|$)/.test(u.pathname);
+    return !u.username && !u.password;
   } catch {
     return false;
   }
+}
+
+// Shared-secret methods must not appear in a public document (CIMD §5).
+const SHARED_SECRET = new Set<unknown>(['client_secret_basic', 'client_secret_post', 'client_secret_jwt']);
+
+/**
+ * CIMD §5: `none` only when neither auth property is present or the client declares it. The plural
+ * is authoritative; a singular must be one of its values. A client that declared only methods this
+ * server lacks (e.g. private_key_jwt) is refused, never downgraded to a public client.
+ */
+function cimdAuthError(d: Record<string, unknown>): string | null {
+  const one = d['token_endpoint_auth_method'];
+  const many = d['token_endpoint_auth_methods_supported'];
+  if ('client_secret' in d || 'client_secret_expires_at' in d) return 'the metadata document contains a client secret';
+  if (one === undefined && many === undefined) return null;
+  const list = many === undefined ? [one] : many;
+  if (!Array.isArray(list) || list.length === 0 || list.some((m) => typeof m !== 'string')) return 'token_endpoint_auth_methods_supported is malformed';
+  if (one !== undefined && !list.includes(one)) return 'token_endpoint_auth_method is not one of token_endpoint_auth_methods_supported';
+  if (list.some((m) => SHARED_SECRET.has(m))) return 'a metadata document must not declare shared-secret authentication';
+  return list.includes('none') ? null : 'the client requires an authentication method this server does not support (only none)';
 }
 
 /** RFC 7591 §3.2.1 lets the server replace requested values: keep the supported subset, require the code grant. */
@@ -83,8 +110,7 @@ export function parseDcrRequest(body: unknown): Result<DcrRequest> {
 
 /**
  * Validates a fetched Client ID Metadata Document. Only public clients are supported: `none` is
- * chosen when the document offers it (ChatGPT lists none and private_key_jwt), and shared secrets in
- * a public document are never trusted.
+ * chosen when the document offers it (ChatGPT lists none and private_key_jwt).
  */
 export function parseCimdDocument(clientId: string, doc: unknown): Result<ClientInfo> {
   if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return fail('invalid_client', 'metadata document is not a JSON object');
@@ -94,10 +120,8 @@ export function parseCimdDocument(clientId: string, doc: unknown): Result<Client
   if (!Array.isArray(uris) || uris.length < 1 || uris.length > 32 || uris.some((u) => typeof u !== 'string')) {
     return fail('invalid_client', 'metadata redirect_uris is missing or invalid');
   }
-  const offered = new Set<unknown>([d['token_endpoint_auth_method'] ?? 'none']);
-  const extra = d['token_endpoint_auth_methods_supported'];
-  if (Array.isArray(extra)) extra.forEach((m) => offered.add(m));
-  if (!offered.has('none')) return fail('invalid_client', 'the client requires an authentication method this server does not support (only none)');
+  const authError = cimdAuthError(d);
+  if (authError) return fail('invalid_client', authError);
   const grants = grantSubset(d['grant_types']);
   if (!grants.ok) return fail('invalid_client', grants.description);
   if (!responseTypesOk(d['response_types'])) return fail('invalid_client', 'metadata response_types must include code');
