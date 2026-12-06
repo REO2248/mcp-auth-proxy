@@ -13,7 +13,11 @@
 >
 > 未確認の事項（チェックリスト: [docs/verification.md](docs/verification.md)、Issue #9・#14 で管理）:
 > - ChatGPT / Gemini App / Claude Web からの接続・refresh・再認可（特に Gemini と refresh rotation の相性）
-> - **Free プラン**: Deploy ボタン、1 リクエストあたりの CPU 時間（上限 10 ms）、Rate Limiting binding が使えるか
+> - **デプロイ**:
+>   - Deploy ボタン（`ADMIN_SECRET` 欄を空のまま進めるか、最初のビルドで `TOKEN_KEY` が設計どおり作られるか）
+>   - 実アカウントでの `npm run deploy`
+>   - Workers Builds の権限と Worker 名の上書き
+> - **Free プラン**: 1 リクエストあたりの CPU 時間（上限 10 ms）、Rate Limiting binding が使えるか
 > - **Cloudflare Access**: `workers.dev` のホスト名で `/authorize` のパスだけを保護できるか
 > - **egress / SSRF**: private IP を指す公開名に Workers から届かないこと。確認できるまでは `UPSTREAM_HOST_ALLOWLIST` を設定してください
 > - 本番での圧縮された上流応答とクライアント切断の扱い、実際のブラウザ・支援技術での認可画面
@@ -30,25 +34,42 @@ MCP クライアント ──OAuth──▶ Worker（認可サーバー：/autho
 
 ## デプロイ
 
-### 1. Secret を 2 つ作る
+デプロイ時に決めるのは、任意の管理用パスワード 1 つだけです。トークンの暗号鍵（`TOKEN_KEY`）は自動で作られます。
 
-`TOKEN_KEY` と `ADMIN_SECRET` は、どちらも 32 バイトの乱数を base64url（43 文字）にした値で、**互いに別の値**にします。
+### 1. 管理用パスワードを決める（任意）
 
-```sh
-node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
-# または
-openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
-```
+`ADMIN_SECRET` は、接続を承認するたびに認可画面で入力するパスワードです。長さや文字の種類に制限はなく、Unicode も含めて**どんな文字列でも**使えます。保存した値をそのまま比較し、前後の空白の除去や Unicode の正規化はしません。唯一の例外は改行（CR・LF）です。ブラウザのパスワード欄は改行を送れないため、改行を含む値は設定の誤りとして報告します。
 
-ターミナルがない場合は、設定前の Worker のトップページを開くと初期設定ページが表示され、**生成** ボタンでブラウザ内で値を作れます（どこにも送信・保存しません）。
-
-`ADMIN_SECRET` は認可のたびに入力するので、パスワードマネージャーに保存してください。`TOKEN_KEY` を変えると、すべての接続で再認可が必要になります。
+- **パスワードあり**（推奨）: パスワードマネージャーで作った長いランダムな値が最も安全です。
+  - 強度は検査せず、試行回数によるロックもありません。
+  - そのため短い値や推測しやすい値は、とくに任意の[レート制限](#レート制限任意)がない環境では当てられてしまいます。
+  - 弱い値も受け付けますが、それで安全が保証されるわけではありません。
+- **パスワードなし**（空または未設定）: 認可画面で管理者の確認を省きます。ただし接続ごとに、ブラウザで明示的に承認する操作は必要です。
+  - **Worker の URL を知った人なら誰でも、それを使って接続を作れます。**
+  - 既存の接続やその資格情報が見られるわけではありません。
+  - ただし URL の検査を通る任意の HTTPS MCP サーバーへの公開プロキシとして使われるおそれがあります。その場合、あなたの Workers の利用枠を消費し、あなたのアカウントの Cloudflare アドレスから上流に届き、Cloudflare や上流サービスの規約に反する可能性もあります。
+  - 短時間の試用にとどめるか、`UPSTREAM_HOST_ALLOWLIST`、レート制限、[Cloudflare Access](#cloudflare-access任意) と組み合わせてください。
+- **`TOKEN_KEY` をパスワードに使わないでください。** 拒否はしませんが、パスワードを見られた人（のぞき見、同期されたパスワードマネージャー、フィッシングページなど）が、すべてのトークンを復号・偽造できるようになります。
+- **後から変更・削除する**:
+  - 設定・変更は `npx wrangler secret put ADMIN_SECRET` か、ダッシュボード（Worker → Settings → Variables and Secrets）で行います。
+  - 削除はダッシュボードで Secret を消すか、`npx wrangler secret delete ADMIN_SECRET` を実行します。
+  - 変更した時点で開いていた認可画面は無効になります。既存の接続はそのまま使えます。
 
 ### 2a. Deploy to Cloudflare ボタン
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/REO2248/mcp-auth-proxy)
 
-ボタンを押すと Worker と Durable Object が作成され、`TOKEN_KEY` と `ADMIN_SECRET` の入力を求められます（[`.dev.vars.example`](.dev.vars.example) から読み取り、説明は `package.json` にあります）。**ボタンでのデプロイ（特に Free プラン）は未検証です。** うまくいかない場合は次の CLI 手順を使ってください。
+ボタンを押すと Worker と Durable Object が作られ、Workers Builds でビルドされます。
+
+- 入力を求められるのは `ADMIN_SECRET` だけです（[`.dev.vars.example`](.dev.vars.example) から読み取り、説明は `package.json` にあります）。
+- デプロイコマンドには `npm run deploy` があらかじめ入っています。これが `TOKEN_KEY` を作るので（後述）、変更しないでください。
+
+**未検証の点**:
+- 空欄のまま進めるか。進めない場合は、パスワードを入力するか、適当な値を入れて後で `ADMIN_SECRET` の Secret を削除してください。
+- ビルドの API トークンで Secret の一覧を取得できるか。
+- ビルドで Worker の名前がどう決まるか。
+
+うまくいかない場合は次の CLI 手順を使ってください。
 
 ### 2b. CLI
 
@@ -57,10 +78,55 @@ git clone https://github.com/REO2248/mcp-auth-proxy.git
 cd mcp-auth-proxy
 npm ci
 npx wrangler login
-npx wrangler deploy
-npx wrangler secret put TOKEN_KEY     # 対話的に貼り付ける（シェル履歴に残さない）
-npx wrangler secret put ADMIN_SECRET
+npm run deploy                        # 初回は TOKEN_KEY も作る
+npx wrangler secret put ADMIN_SECRET  # 任意。対話的に貼り付ける（シェル履歴に残さない）
 ```
+
+`npx wrangler deploy` ではなく `npm run deploy` を使ってください。新しい Worker に前者でデプロイすると `TOKEN_KEY` がないままになり、初期設定ページから先に進みません。
+
+### TOKEN_KEY の作られ方
+
+`TOKEN_KEY` は、すべてのトークンと認可画面の状態を暗号化する鍵です。
+
+[`scripts/deploy.mjs`](scripts/deploy.mjs)（`npm run deploy`）は、まず `wrangler secret list` で、デプロイ先の Worker にある Secret の**名前**を確認します。値は一切読みません。確認するのはデプロイ先と同じ Worker で、Workers Builds が名前を上書きしている場合もそれに合わせます。結果に応じて次のように動きます。
+
+| デプロイ先の Worker の状態 | 動作 |
+|---|---|
+| `TOKEN_KEY` がある | 通常のデプロイ。既存の Secret はすべて残り、鍵を読むことも置き換えることもない |
+| Worker がない、または `TOKEN_KEY` も `TOKEN_KEY_PROVISIONED` もない | Node の CSPRNG で 32 バイトを生成し、目印の `TOKEN_KEY_PROVISIONED` と一緒に `wrangler deploy --secrets-file` で登録する。ファイルは本人だけが読める一時ファイルで、直後に削除する。値は引数・ログ・リポジトリ・ビルド出力のどこにも出ない |
+| `TOKEN_KEY_PROVISIONED` はあるが `TOKEN_KEY` がない | 鍵が失われた状態。デプロイせず、復旧手順（後述）を表示する。黙って新しい鍵を作ることはない |
+| 確認できない（未ログイン、権限不足、ネットワークエラー、想定外の出力、追加のフラグや `CLOUDFLARE_ENV` の指定） | デプロイも鍵の生成もしない |
+
+補足:
+- `TOKEN_KEY_PROVISIONED` は目印（値は `1`）なので、消さないでください。
+- 必要な権限はデプロイと同じです。Cloudflare の資料によれば、`wrangler login` と Workers Builds のトークンには Workers Scripts（edit）が含まれ、Secret の一覧取得もこれで足ります。実アカウントでは未確認です。
+- 既知の制約: 同じ Worker の*初回*デプロイを 2 つ同時に始めると、それぞれが鍵を作り得ます。最後のものが残り、その間に発行されたトークンは使えなくなります（再接続してください）。2 回目以降のデプロイで鍵を作ることはありません。
+
+**TOKEN_KEY を手動で設定する**: 独自のフラグや environment を使う場合、または鍵を自分で管理したい場合です。
+
+まず 32 バイトの乱数を base64url（43 文字）で作ります。
+
+```sh
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+# または
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+```
+
+次に Secret として設定します。
+- 既存の Worker: `npx wrangler secret put TOKEN_KEY` かダッシュボードで設定します。
+- 新しい Worker: secrets ファイルに書き、`npx wrangler deploy --secrets-file <file>` でデプロイします。
+
+Worker の初期設定ページにある**生成**ボタンでも、ブラウザ内で値を作れます。`npm run deploy` は、手動で設定した `TOKEN_KEY` を尊重し、置き換えません。
+
+**TOKEN_KEY の復旧**: 動いていた Worker で `TOKEN_KEY` が消えた場合は、次のどちらかを行います。
+- 元の値が手元にあれば、`npx wrangler secret put TOKEN_KEY` で戻す。
+- 新しい鍵でやり直す（すべてのクライアントが再接続になる）。`npx wrangler secret delete TOKEN_KEY_PROVISIONED` を実行してから `npm run deploy` します。
+
+意図して鍵を交換するときは、`npx wrangler secret put TOKEN_KEY` で新しい値を設定します。この場合も全クライアントが再認証になります。
+
+**1.1 からの更新**:
+- 既存の `TOKEN_KEY` と接続はそのまま残ります。最初の `npm run deploy` で `TOKEN_KEY_PROVISIONED` が追加されるだけです。
+- 意味が変わった点が 1 つあります。`AUTH_MODE=secret`（既定）で `ADMIN_SECRET` が空・未設定の場合、以前は Worker が停止していましたが、今は「管理用パスワードなし」として動きます（上記参照）。
 
 ### 3. 設定の確認
 
@@ -74,7 +140,7 @@ Workers Free は 1 日 10 万リクエスト、1 リクエストあたり CPU 10
 
 1. `https://<worker>/` を開いて MCP URL（`https://<worker>/mcp`）をコピーします。
 2. クライアントにカスタムコネクタ／リモート MCP サーバーとして追加します。
-3. クライアントが認可画面を開きます。戻り先を確認し、管理用シークレットでサインインし、上流 MCP の URL と認証方式（なし・Bearer・Basic）、必要なら追加ヘッダー（Access Service Token、API キーのヘッダー）を入力して承認します。
+3. クライアントが認可画面を開きます。戻り先を確認し、管理用パスワードを設定していれば入力し、上流 MCP の URL と認証方式（なし・Bearer・Basic）、必要なら追加ヘッダー（Access Service Token、API キーのヘッダー）を入力して承認します。
 
 **ラベル**: 複数の接続を区別するには `https://<worker>/mcp/<label>`（英数字・`-`・`_`、最大 4 階層）を使います。ラベルは名前にすぎず、上流を選ぶものではありません。root の discovery しか使わないクライアントもあるので、ラベル付き URL で失敗したら `/mcp` を使ってください。
 
@@ -100,10 +166,10 @@ Workers Free は 1 日 10 万リクエスト、1 リクエストあたり CPU 10
 
 ## Cloudflare Access（任意）
 
-標準の保護は `ADMIN_SECRET` です。代わりに Cloudflare Access の identity で認可画面を保護できます。
+標準の保護は `ADMIN_SECRET` です（空なら保護なし）。代わりに Cloudflare Access の identity で認可画面を保護できます。
 
 1. Zero Trust → Access → Applications で self-hosted アプリケーションを作成し、対象を `<worker>.<account>.workers.dev/authorize` の**パスだけ**にします。`/token`・`/register`・`/revoke`・`/.well-known`・`/mcp` は保護しないでください（クライアントの通信が Access のログイン画面で止まります）。
-2. `wrangler.jsonc` の `vars` で `"AUTH_MODE": "access"` にしてデプロイします。この場合 `ADMIN_SECRET` は不要です。
+2. `wrangler.jsonc` の `vars` で `"AUTH_MODE": "access"` にしてデプロイします。この場合 `ADMIN_SECRET` は使いません。`ADMIN_SECRET` が空でも、Access モードが「パスワードなし」に切り替わることはありません。
 3. Worker は `ctx.access.getIdentity()` で identity を取得します。これは Access がそのリクエストを認証したときだけ存在します。取得できない場合や、認可の途中で identity が変わった場合は 403 を返します（fail closed）。`Cf-Access-*` のリクエストヘッダーは信用しません。
 
 workers.dev のホスト名でパス単位の Access 保護ができるかは未確認です。できない場合は独自ドメインを割り当て、`PUBLIC_ORIGIN` で固定してください。
@@ -114,9 +180,10 @@ workers.dev のホスト名でパス単位の Access 保護ができるかは未
 
 | 名前 | 種類 | 既定 | 説明 |
 |---|---|---|---|
-| `TOKEN_KEY` | Secret | （必須） | 32 バイトの乱数、base64url（43 文字） |
-| `ADMIN_SECRET` | Secret | （secret モードで必須） | 43〜256 文字の可視 ASCII、16 種類以上の文字、`TOKEN_KEY` とは別の値。`TOKEN_KEY` と同じ方法で生成してください。この検査は間違いを防ぐためのもので、エントロピーを測るものではありません |
-| `AUTH_MODE` | Var | `secret` | `secret` または `access` |
+| `TOKEN_KEY` | Secret | `npm run deploy` が作成 | 32 バイトの乱数、base64url（43 文字）。形式の検査はプレースホルダーなどの間違いを防ぐためのもので、エントロピーは測れない |
+| `TOKEN_KEY_PROVISIONED` | Secret | `npm run deploy` が設定 | 鍵を一度作成したことの目印。鍵が失われたときに黙って置き換えず、報告するために使う。Worker 自体は読まない |
+| `ADMIN_SECRET` | Secret | なし＝管理用パスワードなし | 任意の文字列。そのまま比較する（空白の除去・正規化なし）。上限はプラットフォームの Secret のサイズ上限。改行は不可。空・未設定なら管理用パスワードなし（[デプロイ](#1-管理用パスワードを決める任意)を参照） |
+| `AUTH_MODE` | Var | `secret` | `secret` または `access`。それ以外の値では Worker が停止する |
 | `PUBLIC_ORIGIN` | Var | なし | 例 `https://mcp.example.com`。これ以外のホスト名は 421 |
 | `UPSTREAM_HOST_ALLOWLIST` | Var | なし | 例 `api.example.com,.tools.example.net`（`.` で始めるとサブドメインに一致）。不正な要素があると fail closed。egress の境界が確認できるまでは**設定を推奨** |
 
@@ -134,7 +201,15 @@ Workers Rate Limiting binding が使える場合は、`wrangler.jsonc` に次を
 
 ## セキュリティモデルと制約
 
-- **確認済みの範囲**: ローカル workerd と模擬上流での自動テストだけです（117 件: OAuth フロー、リプレイの扱い、トークンの形式、egress の名前検査、redirect、キャッシュのオプション、ストリーミング、圧縮、画面のエスケープ）。本番 Cloudflare や実際のクライアントでは何も確認していません。
+- **確認済みの範囲**: オフラインの自動テストだけです。
+  - ローカル workerd と模擬上流で 129 件: OAuth フロー、認証モード、リプレイの扱い、トークンの形式、egress の名前検査、redirect、キャッシュのオプション、ストリーミング、圧縮、画面のエスケープ。
+  - 模擬 wrangler に対するデプロイスクリプトのテストが 13 件。
+  - 本番 Cloudflare や実際のクライアントでは何も確認していません。
+- **管理用パスワードなし**: Worker に届く人なら誰でも接続を作り、Worker 経由で通信できます（[デプロイ](#1-管理用パスワードを決める任意)を参照）。
+  - 既存の接続は守られます。資格情報は、各クライアントが持つトークンの中にしかありません。
+  - URL の検査、サイズ上限、登録の受け入れ制御、任意のレート制限、allowlist はこの場合も有効です。
+  - 認証なしの訪問者も、クライアントのメタデータ文書を Worker に取得させられます。ただし明示的な「確認」1 回につき 1 回だけで、URL の検査も同じです。プロキシ自体で可能なこと以上にはなりません。
+- **管理用パスワードの強度**: 設定した値はそのまま受け付けます。ロックはなく、レート制限も任意かつ近似値なので、弱いパスワードでは実質的に保護になりません。
 - **トークンの中身**: アクセストークンと refresh token には、上流 URL とヘッダーが暗号化されて入っています。盗まれると期限まではプロキシ経由で上流を使われます。`TOKEN_KEY` を持つ人はどのトークンも復号できます。前方秘匿性はありません。
 - **AI が上流の権限を使う**: クライアントの AI は、入力した資格情報の権限で上流を操作できます。最小権限の資格情報を使ってください。
 - **失効までの遅延**: アクセストークン（15 分）はステートレスで個別に失効できず、revoke で止まるのは refresh だけです。ストリームもアクセストークンの期限で終わります。緊急時は上流側で資格情報を失効させる（最も確実）か、`TOKEN_KEY` を交換してください。
@@ -142,7 +217,7 @@ Workers Rate Limiting binding が使える場合は、`wrangler.jsonc` に次を
 - **code の再利用**: 再利用された認可コードで grant を失効させるのは、元の issuer・クライアント・redirect URI・PKCE verifier がそろった提示だけです。それ以外は副作用なしで拒否します。
 - **クライアントのメタデータ**: CIMD の内容は認可時に一度だけ確認して grant に固定します。文書を変更・撤回しても既存の grant は失効しません。
 - **保存データの残留**: 期限切れの行はすぐに無視され、code と transaction は期限の直後、登録と grant は 1 時間以内に alarm で削除されます（正確な時刻ではありません）。削除した行も Durable Object の point-in-time recovery に最大 30 日残り得ます。そこにある code の暗号文の復号には `TOKEN_KEY` と code の両方が必要です。
-- **egress / SSRF**: 上流とメタデータの URL は、公開 DNS 名の `https`・ポート 443 に限ります。IP literal、localhost、特殊用途・内部用の名前、userinfo、プロキシ自身のホストは拒否し、redirect には従いません。名前の検査では DNS rebinding や、private アドレスに解決される公開名は防げません。Cloudflare がそうした fetch を遮断するかは**未確認**で、`global_fetch_strictly_public` は private network 用のファイアウォールではありません。`UPSTREAM_HOST_ALLOWLIST` を使い、信頼できない人に管理用シークレットを渡さないでください。
+- **egress / SSRF**: 上流とメタデータの URL は、公開 DNS 名の `https`・ポート 443 に限ります。IP literal、localhost、特殊用途・内部用の名前、userinfo、プロキシ自身のホストは拒否し、redirect には従いません。名前の検査では DNS rebinding や、private アドレスに解決される公開名は防げません。Cloudflare がそうした fetch を遮断するかは**未確認**で、`global_fetch_strictly_public` は private network 用のファイアウォールではありません。`UPSTREAM_HOST_ALLOWLIST` を使い、信頼できない人に管理用パスワードを渡さないでください。パスワードなしの場合は、誰もが「信頼された人」になる点に注意してください。
 - **キャッシュ**: 上流とメタデータの fetch は `cache: "no-store"` で、Cloudflare 外の origin については Cloudflare のキャッシュを使いません。上流自身のキャッシュ（Cloudflare 上の上流 zone のキャッシュルールを含む）はプロキシの制御外です。
 - **圧縮**: 上流には identity（無圧縮）を求め、必要なら gzip をプロキシ内で解凍します。それ以外の圧縮（brotli など）は `502 upstream_bad_response` で拒否します。
 - **上流の振る舞い**（応答に資格情報を含めて返すなど）は保護の対象外です。
@@ -152,7 +227,10 @@ Workers Rate Limiting binding が使える場合は、`wrangler.jsonc` に次を
 
 | 症状 | 確認すること |
 |---|---|
-| `/healthz` が `misconfigured: …` | 表示された設定を直す。`TOKEN_KEY` は 43 文字の base64url、`ADMIN_SECRET` は 43 文字以上で別の値。v1 からの更新では、32〜42 文字の管理用シークレットは使えなくなった |
+| `/healthz` が `misconfigured: …` | 表示された設定を直す。`TOKEN_KEY is missing` なら `npm run deploy` でデプロイするか、[TOKEN_KEY の復旧](#token_key-の作られ方)を参照。`ADMIN_SECRET contains a line break` なら改行を含まない値に設定し直す |
+| `npm run deploy` が「Could not tell whether TOKEN_KEY already exists」で止まる | 正しいアカウント（`npx wrangler whoami`）に、Workers の編集権限でログインする。または `TOKEN_KEY` を手動で設定し、wrangler で直接デプロイする |
+| `npm run deploy` が「TOKEN_KEY is missing on this Worker」で止まる | 鍵が削除されている。[TOKEN_KEY の復旧](#token_key-の作られ方)に従う |
+| 認可画面に「プロキシの設定が変わりました」と出る | ページを開いている間に `ADMIN_SECRET` か `AUTH_MODE` が変わった。クライアントから接続をやり直す |
 | 「登録されていないか、登録の期限が切れています」 | 未使用の登録は 7 日で削除される（新しい匿名登録に押し出されることもある）。または別のラベルで登録した。コネクタを削除して追加し直す |
 | `/token` で `invalid_client`「unknown or expired client; register again」 | 同上。クライアントが登録し直す必要がある |
 | ラベル付き URL で失敗する | クライアントが `resource` や PRM を使っていない可能性。`/mcp` を使う |
@@ -168,11 +246,11 @@ Workers Rate Limiting binding が使える場合は、`wrangler.jsonc` に次を
 npm ci
 npm run typecheck   # tsc（strict）
 npm run lint        # tsc に追加の検査（未使用コード、暗黙の return など）。独立した linter は使っていない
-npm test            # Vitest + @cloudflare/vitest-plugin（workerd 上、117 件、オフライン）
+npm test            # workerd 上の Vitest（129 件）と scripts/deploy.mjs の node --test（13 件）。オフライン
 npm run build       # wrangler deploy --dry-run
 ```
 
-ローカルで動かすには、`.dev.vars.example` を `.dev.vars` にコピーして値を入れ、`npx wrangler dev --local-protocol https` を実行します（http では 421）。ローカルの workerd では `global_fetch_strictly_public` は効果がありません。
+ローカルで動かすには、`.dev.vars.example` を `.dev.vars` にコピーし、`ADMIN_SECRET` を設定（空でも可）して、ファイル内の説明どおり `TOKEN_KEY` の行を追加してから、`npx wrangler dev --local-protocol https` を実行します（http では 421）。ローカルの workerd では `global_fetch_strictly_public` は効果がありません。
 
 ## ライセンス
 

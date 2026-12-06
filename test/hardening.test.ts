@@ -146,11 +146,11 @@ describe('configuration and token schema (#8)', () => {
   const problems = (e: Record<string, string>) => checkConfig({ OAUTH_STATE: ns, ...e } as never).problems;
 
   it('names the problem without echoing values', () => {
-    expect(problems({})).toEqual(['TOKEN_KEY is missing', 'ADMIN_SECRET is missing']);
-    expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: admin.slice(0, 40) })).toEqual(['ADMIN_SECRET is invalid']);
-    expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: 'ab'.repeat(30) })).toEqual(['ADMIN_SECRET is invalid']);
+    expect(problems({})).toEqual(['TOKEN_KEY is missing']);
+    expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: 'with\r\nbreak' })).toEqual(['ADMIN_SECRET contains a line break, which a browser password field cannot submit']);
     expect(problems({ TOKEN_KEY: 'A'.repeat(43), ADMIN_SECRET: admin })).toEqual(['TOKEN_KEY is invalid']);
-    expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: key })).toEqual(['ADMIN_SECRET must differ from TOKEN_KEY']);
+    expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: key })).toEqual([]); // discouraged, not refused (SPEC §8)
+    expect(problems({ TOKEN_KEY: key, AUTH_MODE: 'none' })).toEqual(['AUTH_MODE is invalid']);
     expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: admin, UPSTREAM_HOST_ALLOWLIST: '.com' })).toEqual(['UPSTREAM_HOST_ALLOWLIST is invalid']);
     expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: admin, UPSTREAM_HOST_ALLOWLIST: 'https://api.example.net' })).toEqual(['UPSTREAM_HOST_ALLOWLIST is invalid']);
     expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: admin, UPSTREAM_HOST_ALLOWLIST: 'api.example.net, .tools.example.org' })).toEqual([]);

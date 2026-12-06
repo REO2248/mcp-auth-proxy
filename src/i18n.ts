@@ -18,7 +18,8 @@ const en = {
   'home.steps': 'How connecting works',
   'home.step1': 'Add the URL above to your MCP client.',
   'home.step2': 'The client opens an authorization page on this proxy.',
-  'home.step3': 'Enter the admin secret, the upstream MCP server URL and its credentials, then approve.',
+  'home.step3': 'Enter the admin secret (if one is set), the upstream MCP server URL and its credentials, then approve.',
+  'noauth.home': 'No admin password is set (ADMIN_SECRET is empty or unset), so anyone who can open this URL can approve connections through this proxy. That does not reveal your existing connections or their credentials, but it makes this a public proxy: other people can send traffic through it, which uses your Workers quota, reaches upstream servers from Cloudflare IP addresses on your account and may break Cloudflare or upstream terms. To require a password, set the ADMIN_SECRET secret (a long random value is safest). Cloudflare Access (AUTH_MODE=access) and UPSTREAM_HOST_ALLOWLIST also restrict use.',
   'home.step4': 'The client stores encrypted tokens. Nothing about the upstream is stored by this proxy.',
   'home.recover': 'If something stops working',
   'home.recoverBody': 'Upstream credentials changed or expired, the server key was rotated, or the client says it must re-authenticate: remove the connector in the client and add it again. Errors named "upstream_…" come from the upstream server, not from this proxy.',
@@ -27,9 +28,9 @@ const en = {
 
   'setup.title': 'Setup required',
   'setup.body': 'This proxy is not configured yet, so every endpoint is disabled. Fix the following settings (values are never shown):',
-  'setup.how': 'Set two secrets in the Cloudflare dashboard (Worker → Settings → Variables and Secrets) or with wrangler secret put: TOKEN_KEY and ADMIN_SECRET. Each must be a different 32-byte random value encoded as base64url (43 characters).',
+  'setup.how': 'TOKEN_KEY is created automatically by npm run deploy (which the Deploy button runs) the first time the Worker is deployed. If it is missing on a Worker that already worked, follow "Recovering TOKEN_KEY" in the README: a new value signs every client out. To set it by hand, use a 32-byte random value encoded as base64url (43 characters) as a secret in the Cloudflare dashboard (Worker → Settings → Variables and Secrets) or with wrangler secret put TOKEN_KEY. ADMIN_SECRET is optional.',
   'setup.gen': 'Generate a value in this browser',
-  'setup.genHint': 'Generated locally with crypto.getRandomValues; it is not sent anywhere or saved. Generate one value per secret.',
+  'setup.genHint': 'Generated locally with crypto.getRandomValues; it is not sent anywhere or saved. Only needed when you set TOKEN_KEY by hand.',
   'setup.genButton': 'Generate',
 
   'authorize.title': 'Authorize MCP connection',
@@ -55,6 +56,7 @@ const en = {
   'step.signin': 'Sign in',
   'admin.label': 'Admin secret',
   'admin.hint': 'The ADMIN_SECRET set when this proxy was deployed.',
+  'noauth.consent': 'This proxy has no admin password: anyone who has this page can approve it. Approve only a connection you started yourself.',
   'verify.button': 'Sign in and check client',
   'verify.busy': 'Checking…',
 
@@ -133,7 +135,8 @@ const ja: Record<Msg, string> = {
   'home.steps': '接続の流れ',
   'home.step1': '上の URL を MCP クライアントに追加します。',
   'home.step2': 'クライアントがこのプロキシの認可画面を開きます。',
-  'home.step3': '管理用シークレット、上流 MCP サーバーの URL と認証情報を入力して承認します。',
+  'home.step3': '管理用シークレット（設定している場合）、上流 MCP サーバーの URL と認証情報を入力して承認します。',
+  'noauth.home': '管理用パスワード（ADMIN_SECRET）が空または未設定のため、この URL を開ける人なら誰でもこのプロキシで接続を承認できます。既存の接続やその認証情報が見えるわけではありませんが、公開プロキシとして第三者に使われるおそれがあります。その通信はあなたの Workers の利用枠を消費し、あなたのアカウントの Cloudflare IP アドレスから上流サーバーに届き、Cloudflare や上流サービスの規約に反する可能性もあります。パスワードを必須にするには ADMIN_SECRET の Secret を設定してください（長いランダムな値が最も安全です）。Cloudflare Access（AUTH_MODE=access）や UPSTREAM_HOST_ALLOWLIST でも利用を制限できます。',
   'home.step4': 'クライアントが暗号化されたトークンを保持します。このプロキシは上流の情報を保存しません。',
   'home.recover': 'うまく動かなくなったら',
   'home.recoverBody': '上流の認証情報が変わった・期限が切れた、サーバーの鍵を交換した、クライアントが再認証を求めている、といった場合は、クライアントでコネクタを削除して追加し直してください。「upstream_…」という名前のエラーは、このプロキシではなく上流サーバーからの拒否です。',
@@ -142,9 +145,9 @@ const ja: Record<Msg, string> = {
 
   'setup.title': '初期設定が必要です',
   'setup.body': 'このプロキシはまだ設定されていないため、すべての機能を停止しています。次の設定を直してください（値は表示しません）。',
-  'setup.how': 'Cloudflare のダッシュボード（Worker → Settings → Variables and Secrets）または wrangler secret put で、TOKEN_KEY と ADMIN_SECRET の 2 つの Secret を設定します。どちらも 32 バイトの乱数を base64url（43 文字）にした値で、互いに別の値にしてください。',
+  'setup.how': 'TOKEN_KEY は、Worker を初めてデプロイするときに npm run deploy（Deploy ボタンもこれを実行します）が自動で作成します。動いていた Worker で TOKEN_KEY がなくなった場合は、README の「TOKEN_KEY の復旧」に従ってください。新しい値にするとすべてのクライアントが再認証になります。手動で設定する場合は、32 バイトの乱数を base64url（43 文字）にした値を、Cloudflare のダッシュボード（Worker → Settings → Variables and Secrets）または wrangler secret put TOKEN_KEY で Secret として設定します。ADMIN_SECRET は任意です。',
   'setup.gen': 'このブラウザで値を生成する',
-  'setup.genHint': 'crypto.getRandomValues でローカルに生成します。どこにも送信・保存しません。Secret ごとに 1 回ずつ生成してください。',
+  'setup.genHint': 'crypto.getRandomValues でローカルに生成します。どこにも送信・保存しません。TOKEN_KEY を手動で設定する場合にだけ使います。',
   'setup.genButton': '生成',
 
   'authorize.title': 'MCP 接続の認可',
@@ -170,6 +173,7 @@ const ja: Record<Msg, string> = {
   'step.signin': 'サインイン',
   'admin.label': '管理用シークレット',
   'admin.hint': 'このプロキシのデプロイ時に設定した ADMIN_SECRET。',
+  'noauth.consent': 'このプロキシには管理用パスワードがないため、このページを開いた人なら誰でも承認できます。自分で始めた接続だけを承認してください。',
   'verify.button': 'サインインしてクライアントを確認',
   'verify.busy': '確認しています…',
 

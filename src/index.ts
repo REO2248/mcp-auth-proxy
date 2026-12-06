@@ -35,7 +35,7 @@ async function route(request: Request, env: Env, exec: ExecutionContext): Promis
 
   switch (r.kind) {
     case 'home':
-      return headOf(homePage(lang, origin), method);
+      return headOf(homePage(lang, origin, cfg.authMode === 'none'), method);
     case 'mcp':
       return handleMcp(request, cfg, origin, r.rp);
     case 'prm':

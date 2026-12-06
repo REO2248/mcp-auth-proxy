@@ -10,23 +10,33 @@ These checks need real clients, a real Cloudflare account or controlled DNS, so 
 
 ## Current status
 
-All items below: **not tested** (as of 2026-12-06, commit containing v1.1). Local verification done instead is listed at the end.
+All items below: **not tested** (as of 2026-12-06, v1.2). Local verification done instead is listed at the end.
 
 ## 0. Preparation
 
 | Item | Status | Evidence |
 |---|---|---|
 | Test upstream MCP servers you control (2025-style Streamable HTTP with sessions and GET SSE; 2026-07-28 stateless), protected by a static header | not tested | |
-| Fresh Worker name / account; `/healthz` → `ok` after secrets | not tested | |
+| Fresh Worker name / account; `/healthz` → `ok` after the first `npm run deploy` | not tested | |
 
 ## 1. Deployment (issue #14)
 
 | Item | Status | Evidence |
 |---|---|---|
-| Deploy to Cloudflare button on the **Free** plan: Worker + SQLite DO created; `TOKEN_KEY` / `ADMIN_SECRET` prompted with descriptions | not tested | |
-| Before secrets: `/healthz` = `503 misconfigured: …`, `/` = setup page; after: `ok` | not tested | |
-| CLI: `wrangler deploy` + 2 × `wrangler secret put` gives the same result | not tested | |
-| Upgrade from v1 with a 32–42 character `ADMIN_SECRET`: `/healthz` names it, new value fixes it; existing DO migrates (approved registrations kept) | not tested | |
+| Deploy to Cloudflare button on the **Free** plan: Worker + SQLite DO created; only `ADMIN_SECRET` is prompted, with its description; deploy command pre-filled as `npm run deploy` | not tested | |
+| Deploy button with the `ADMIN_SECRET` field **left empty**: accepted? Worker runs in no-password mode with the warning? If refused, record the message | not tested | |
+| Deploy button order: is the Worker created before the first build (script logs "first provisioning" either way)? Is `ADMIN_SECRET` from the form kept after the build? | not tested | |
+| First build creates `TOKEN_KEY` and `TOKEN_KEY_PROVISIONED` (dashboard shows both names; value never in the build log); `/healthz` → `ok` | not tested | |
+| Workers Builds token can run `wrangler secret list` (no permission error) | not tested | |
+| Worker renamed in the dashboard / `WRANGLER_CI_OVERRIDE_NAME` differs from `wrangler.jsonc`: the check and the deploy hit the same Worker | not tested | |
+| Second build (push a commit): log says "existing secret kept"; existing connections keep working | not tested | |
+| Delete `TOKEN_KEY` in the dashboard, rebuild: build stops with recovery steps, no new key; recovery by `secret delete TOKEN_KEY_PROVISIONED` + deploy works | not tested | |
+| Not signed in / token without Workers permission: `npm run deploy` stops, nothing generated | not tested | |
+| Preview (non-production) branch build: no key generated | not tested | |
+| CLI: `npm run deploy` on a new Worker, then again; `npx wrangler secret put ADMIN_SECRET` | not tested | |
+| Upgrade from v1.1: existing `TOKEN_KEY` kept, only `TOKEN_KEY_PROVISIONED` added; connections keep working; existing DO migrates | not tested | |
+| `ADMIN_SECRET` with non-ASCII text (e.g. Japanese, emoji) set via dashboard and via `wrangler secret put`: typing it on the page matches | not tested | |
+| Changing / deleting `ADMIN_SECRET` while an authorization page is open → "configuration changed" (409) | not tested | |
 | CPU time per request on Free (dashboard): authorize POST, token, MCP JSON call, SSE stream — all within 10 ms | not tested | |
 | Rate Limiting binding (`ratelimits`) deploys and limits on Free — if not, record "not available on Free" in README | not tested | |
 
@@ -97,6 +107,7 @@ If private addresses are reachable, document it prominently and make `UPSTREAM_H
 
 ## Local verification already done (not a substitute for the above)
 
-- `npm test`: 117 tests in local workerd with mock upstreams and one real workerd fetch through a local gzip fixture (offline).
+- `npm test`: 129 tests in local workerd with mock upstreams and one real workerd fetch through a local gzip fixture (offline), plus 13 `node --test` cases for `scripts/deploy.mjs` against a mocked wrangler (new / pre-created / existing / migrated / lost / unclear / name override / cleanup). The script's assumptions about the installed wrangler are checked against its source.
+- `scripts/deploy.mjs` was **not** run against real wrangler or a real account.
 - That real-fetch test showed that local workerd hands gzip bodies through **undecoded**; the proxy now decodes gzip itself. Production behaviour is still item 5.
 - `wrangler dev` smoke test (v1): register → authorize → exchange → refresh → replay detection.

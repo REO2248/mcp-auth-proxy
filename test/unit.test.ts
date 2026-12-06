@@ -157,10 +157,9 @@ describe('configuration fails closed', () => {
   const ns = {} as DurableObjectNamespace<never>;
   it.each([
     [{}],
-    [{ TOKEN_KEY: key }],
-    [{ TOKEN_KEY: key, ADMIN_SECRET: 'short' }],
-    [{ TOKEN_KEY: key, ADMIN_SECRET: 'replace-with-a-different-random-value' }],
-    [{ TOKEN_KEY: key, ADMIN_SECRET: key }],
+    [{ TOKEN_KEY: key, ADMIN_SECRET: 'line\nbreak' }],
+    [{ TOKEN_KEY: key, ADMIN_SECRET: 'trailing newline\n' }],
+    [{ TOKEN_KEY: key, AUTH_MODE: 'Access' }],
     [{ TOKEN_KEY: 'replace-with-43-char-base64url-random-value', ADMIN_SECRET: admin }],
     [{ TOKEN_KEY: key, ADMIN_SECRET: admin, AUTH_MODE: 'none' }],
     [{ TOKEN_KEY: key, ADMIN_SECRET: admin, PUBLIC_ORIGIN: 'http://x.example' }],
@@ -170,6 +169,17 @@ describe('configuration fails closed', () => {
   it('accepts valid secrets and access mode without ADMIN_SECRET', () => {
     expect(loadConfig({ OAUTH_STATE: ns, TOKEN_KEY: key, ADMIN_SECRET: admin } as never)?.authMode).toBe('secret');
     expect(loadConfig({ OAUTH_STATE: ns, TOKEN_KEY: key, AUTH_MODE: 'access' } as never)?.adminSecret).toBeNull();
+  });
+  it('takes any ADMIN_SECRET exactly as written; empty or unset means no admin password', () => {
+    const cfg = (e: Record<string, string>) => loadConfig({ OAUTH_STATE: ns, TOKEN_KEY: key, ...e } as never);
+    for (const s of ['x', ' ', ' \t', 'パスワード 🔑 ', 'é', 'é', 'replace-me', key, 'a'.repeat(5000)]) {
+      expect(cfg({ ADMIN_SECRET: s })).toMatchObject({ authMode: 'secret', adminSecret: s });
+    }
+    expect(cfg({})).toMatchObject({ authMode: 'none', adminSecret: null });
+    expect(cfg({ ADMIN_SECRET: '' })).toMatchObject({ authMode: 'none', adminSecret: null });
+    expect(cfg({ ADMIN_SECRET: '', AUTH_MODE: 'secret' })?.authMode).toBe('none');
+    // Access never falls back to no-auth, with or without ADMIN_SECRET.
+    expect(cfg({ AUTH_MODE: 'access', ADMIN_SECRET: '' })?.authMode).toBe('access');
   });
 });
 

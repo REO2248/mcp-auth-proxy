@@ -1,6 +1,6 @@
 {
   "name": "mcp-auth-proxy",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "One Cloudflare Worker that adds OAuth to any remote MCP server protected by static HTTP headers.",
   "license": "MIT",
@@ -8,18 +8,15 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit -p tsconfig.lint.json",
-    "test": "vitest run",
+    "test": "vitest run && node --test scripts/deploy.test.mjs",
     "build": "wrangler deploy --dry-run --outdir dist",
-    "deploy": "wrangler deploy",
+    "deploy": "node scripts/deploy.mjs",
     "check": "npm run typecheck && npm run lint && npm test && npm run build"
   },
   "cloudflare": {
     "bindings": {
-      "TOKEN_KEY": {
-        "description": "Required. 32 random bytes encoded as base64url without padding (43 characters). It encrypts every token; changing it signs every client out. See the README or the Worker home page for a generator."
-      },
       "ADMIN_SECRET": {
-        "description": "Required unless AUTH_MODE=access. A different random value (43+ characters, e.g. 32 random bytes as base64url), typed on the authorization page to approve each connection. Generate it the same way as TOKEN_KEY; never reuse TOKEN_KEY. Before both are set, the Worker home page offers a local generator."
+        "description": "Optional password for the authorization page: any text, used exactly as typed (a long random value is safest). Leave it empty for no password: then anyone who finds your Worker URL can create connections through it, which makes it a public proxy that uses your quota. TOKEN_KEY is generated automatically on the first deploy."
       }
     }
   },

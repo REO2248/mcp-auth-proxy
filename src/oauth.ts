@@ -109,6 +109,16 @@ export async function accessSubject(exec: ExecutionContext): Promise<string | nu
   return typeof s === 'string' && s.length > 0 && s.length <= 500 ? `access:${s}` : null;
 }
 
+/**
+ * What a consent transaction is bound to: the effective auth mode and, in secret mode, a keyed digest
+ * of ADMIN_SECRET. Turning auth on, switching modes or changing the secret voids every open
+ * transaction, including ones already past the admin check.
+ */
+async function authBinding(c: Ctx): Promise<string> {
+  const m = c.cfg.authMode;
+  return m === 'secret' ? `secret:${await hmacHex(c.cfg.tokenKey, 'auth-config', c.cfg.adminSecret!)}` : m;
+}
+
 /** Keyed digest of the context a code was issued for: issuer, client, redirect URI and PKCE challenge. */
 function codeBinding(c: Ctx, clientId: string, redirectUri: string, challenge: string): Promise<string> {
   return hmacHex(c.cfg.tokenKey, 'code-bind', JSON.stringify([c.issuer, clientId, redirectUri, challenge]));
@@ -146,7 +156,8 @@ async function renderConsent(c: Ctx, tx: Tx, extra: { errors?: FieldError[]; ret
     kind: isCimdClientId(tx.cid) ? 'cimd' : 'dcr',
     checked: tx.client !== null,
     redirectUri: tx.ru,
-    askSecret: tx.mode === 'secret' && tx.sub === null,
+    askSecret: tx.mode.startsWith('secret:') && tx.sub === null,
+    noAuth: tx.mode === 'none',
     askUpstream: tx.client !== null,
     ...extra,
   });
@@ -194,7 +205,7 @@ export async function authorizeGet(c: Ctx): Promise<Response> {
   }
   const t0 = now();
   const tx: Tx = {
-    iss: c.issuer, mode: c.cfg.authMode, cid: clientId, ru: redirectUri, cc: challenge, st: state, tid: randomToken(16), csrf: randomToken(32),
+    iss: c.issuer, mode: await authBinding(c), cid: clientId, ru: redirectUri, cc: challenge, st: state, tid: randomToken(16), csrf: randomToken(32),
     iat: t0, exp: t0 + TTL.tx, client, sub,
   };
   const res = await renderConsent(c, tx);
@@ -295,7 +306,7 @@ export async function authorizePost(c: Ctx): Promise<Response> {
   if (!tx) return local(c, 'err.txExpired', 400, true);
   const cookie = getCookie(c.request, cookieName(tx));
   if (!cookie || !(await secretEquals(cookie, tx.csrf))) return local(c, 'err.noCookie', 403, true);
-  if (tx.mode !== c.cfg.authMode) return local(c, 'err.modeChanged', 409, true);
+  if (tx.mode !== (await authBinding(c))) return local(c, 'err.modeChanged', 409, true);
 
   const action = form.get('action');
   if (action === 'lang') return renderConsent(c, tx);
@@ -313,7 +324,11 @@ export async function authorizePost(c: Ctx): Promise<Response> {
     if (!current) return local(c, 'err.accessRequired', 403);
     // Bound at GET: a different Access identity cannot finish someone else's transaction.
     if (current !== tx.sub) return local(c, 'err.accessChanged', 403, true);
+  } else if (c.cfg.authMode === 'none') {
+    // No admin check by configuration; the explicit approval below (CSRF cookie, origin, button) still applies.
+    sub = 'anonymous';
   } else if (sub === null) {
+    // Compared byte for byte as UTF-8: no trimming or Unicode normalization on either side.
     if (!(await secretEquals(form.get('admin_secret') ?? '', c.cfg.adminSecret!))) {
       return renderConsent(c, tx, { errors: [{ field: 'admin_secret', message: t(c.lang, 'err.admin') }], status: 401 });
     }
