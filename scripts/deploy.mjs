@@ -127,6 +127,7 @@ export function main(d) {
     const extra = [];
     if (Object.keys(secrets).length > 0) {
       const file = join(dir, 'secrets.json');
+      // shortcut: mode is ignored on Windows, where the per-user %TEMP% ACL protects the file instead.
       writeFileSync(file, JSON.stringify(secrets), { flag: 'wx', mode: 0o600 });
       extra.push('--secrets-file', file);
     }

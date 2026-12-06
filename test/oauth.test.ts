@@ -59,7 +59,7 @@ describe('dynamic client registration', () => {
     const r = await registerClient('/mcp', { grant_types: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:device_code'] });
     expect(r.json['grant_types']).toEqual(['authorization_code', 'refresh_token']);
     expect((await registerClient('/mcp', { redirect_uris: ['http://localhost/cb'] })).res.status).toBe(400);
-    expect((await call('/register/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'x'.repeat(17000) })).status).toBe(413);
+    expect((await call('/register/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'x'.repeat(33 * 1024) })).status).toBe(413);
     expect((await call('/register/mcp', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' })).status).toBe(400);
   });
 
@@ -268,8 +268,17 @@ describe('authorization request validation and consent protection', () => {
       [{ upstream_url: 'http://upstream.example.net/mcp' }, 'upstream_url'],
       [{ upstream_url: `${ORIGIN}/mcp` }, 'upstream_url'],
       [{ upstream_url: UPSTREAM, h1_name: 'Host', h1_value: 'sekrit-1' }, 'h1_name'],
-      [{ upstream_url: UPSTREAM, bearer_token: 'sekrit-2', basic_user: 'u', basic_pass: 'sekrit-3' }, ''],
-      [{ upstream_url: UPSTREAM, cf_client_id: 'sekrit-4' }, 'cf_client_secret'],
+      // auth_type is required and must be known: never silently "none".
+      [{ upstream_url: UPSTREAM, bearer_token: 'sekrit-2', basic_user: 'u', basic_pass: 'sekrit-3' }, 'auth_none'],
+      [{ upstream_url: UPSTREAM, auth_type: 'oauth', bearer_token: 'sekrit-4' }, 'auth_none'],
+      // Credentials are never trimmed: surrounding whitespace is an error, not a silent change.
+      [{ upstream_url: UPSTREAM, auth_type: 'bearer', bearer_token: ' sekrit-7' }, 'bearer_token'],
+      [{ upstream_url: UPSTREAM, auth_type: 'bearer', bearer_token: 'sekrit-8\n' }, 'bearer_token'],
+      [{ upstream_url: UPSTREAM, auth_type: 'none', h1_name: 'x-key', h1_value: 'sekrit-9 ' }, 'h1_name'],
+      [{ upstream_url: UPSTREAM, auth_type: 'none', cf_access: '1', cf_client_id: 'id', cf_client_secret: '\tsekrit-10' }, 'cf_client_secret'],
+      [{ upstream_url: UPSTREAM, auth_type: 'basic', basic_user: 'u', basic_pass: 'sekrit-11'.repeat(200) }, 'basic_user'],
+      // A secret typed into a header-name field is not echoed in the error either.
+      [{ upstream_url: UPSTREAM, auth_type: 'none', h1_name: 'sekrit-12', h1_value: 'v', h2_name: 'sekrit-12', h2_value: 'w' }, ''],
       [{ upstream_url: UPSTREAM, auth_type: 'bearer' }, 'bearer_token'],
       [{ upstream_url: UPSTREAM, auth_type: 'basic', basic_user: 'a:b', basic_pass: 'sekrit-5' }, 'basic_user'],
       [{ upstream_url: UPSTREAM, auth_type: 'none', cf_access: '1', cf_client_id: 'sekrit-6' }, 'cf_client_secret'],
@@ -286,28 +295,19 @@ describe('authorization request validation and consent protection', () => {
     }
   });
 
-  it('keeps safe values on retry but never secrets or URLs that may carry them', async () => {
+  it('keeps only the auth choice on retry: never a URL, header name or secret', async () => {
     const id = (await registerClient()).json['client_id']!;
     const s = await startAuthorize(id);
     const safe = await submit('/mcp', s, {
-      action: 'authorize', admin_secret: ADMIN, upstream_url: 'https://upstream.example.net/mcp', auth_type: 'basic', basic_user: 'user-1', basic_pass: '',
-      cf_access: '1', cf_client_id: 'cf-id-sekrit', h1_name: 'X-Api-Key', h1_value: 'sekrit-key',
+      action: 'authorize', admin_secret: ADMIN, upstream_url: 'https://upstream.example.net/sekrit-path', auth_type: 'basic', basic_user: 'user-1', basic_pass: '',
+      cf_access: '1', cf_client_id: 'cf-id-sekrit', h1_name: 'X-Sekrit-Name', h1_value: 'sekrit-key',
     });
     const html = await safe.text();
-    expect(html).toContain('value="https://upstream.example.net/mcp"');
     expect(html).toMatch(/id="auth_basic"[^>]*checked/);
     expect(html).toMatch(/id="cf_access"[^>]*checked/);
-    expect(html).toContain('value="X-Api-Key"');
     expect(html).not.toContain('user-1');
-    expect(html).not.toMatch(/sekrit/);
-    expect(html).toContain('secret values were cleared');
-
-    const risky = await submit('/mcp', s, { action: 'authorize', admin_secret: ADMIN, upstream_url: 'https://upstream.example.net/mcp?key=sekrit', auth_type: 'bearer' });
-    const html2 = await risky.text();
-    expect(html2).not.toContain('sekrit');
-    expect(html2).toContain('contains a query string');
-    const pathToken = await submit('/mcp', s, { action: 'authorize', admin_secret: ADMIN, upstream_url: 'https://upstream.example.net/s/AbCdEf0123456789XyZ0aa/mcp', auth_type: 'bearer' });
-    expect(await pathToken.text()).not.toContain('AbCdEf0123456789XyZ0aa');
+    expect(html).not.toMatch(/sekrit/i);
+    expect(html).toContain('the URL, header names and every secret value were cleared');
   });
 
   it('renders an accessible, script-light page and escapes client-controlled text', async () => {

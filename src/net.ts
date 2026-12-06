@@ -40,6 +40,7 @@ const FORBIDDEN_PREFIXES = ['x-forwarded-', 'proxy-', 'sec-', 'mcp-', 'cf-'];
 const ALLOWED_CF = new Set(['cf-access-client-id', 'cf-access-client-secret']);
 
 /** Validates and canonicalises (lower-case names) the user-supplied upstream headers. */
+// Messages never include the name or value: a secret pasted into the wrong field must not be echoed.
 export function checkHeaders(headers: Array<{ name: string; value: string }>): Upstream['headers'] | string {
   if (headers.length > 8) return 'too many headers (max 8)';
   const seen = new Set<string>();
@@ -49,12 +50,12 @@ export function checkHeaders(headers: Array<{ name: string; value: string }>): U
     const name = h.name.toLowerCase();
     if (!TOKEN.test(name)) return 'invalid header name';
     if (FORBIDDEN.has(name) || (FORBIDDEN_PREFIXES.some((p) => name.startsWith(p)) && !ALLOWED_CF.has(name))) {
-      return `header "${name}" cannot be set`;
+      return 'this header name cannot be set';
     }
-    if (seen.has(name)) return `duplicate header "${name}"`;
+    if (seen.has(name)) return 'the same header name is used twice';
     seen.add(name);
     if (h.value.length === 0 || h.value.length > 2048 || !/^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(h.value)) {
-      return `invalid value for "${name}" (visible ASCII, 1-2048 characters)`;
+      return 'invalid header value (visible ASCII, 1-2048 characters)';
     }
     total += name.length + h.value.length;
     out.push({ name, value: h.value });
@@ -83,7 +84,8 @@ export async function fetchPublicJson(url: URL, maxBytes = 32 * 1024, timeoutMs 
   try {
     const res = await fetch(url.href, {
       method: 'GET',
-      headers: { accept: 'application/json', 'user-agent': USER_AGENT },
+      // identity: a compressed document is not decoded here (the local runtime does not always do it).
+      headers: { accept: 'application/json', 'accept-encoding': 'identity', 'user-agent': USER_AGENT },
       redirect: 'manual',
       cache: 'no-store', // the spec's no-cache policy for metadata documents
       signal: ac.signal,
@@ -107,7 +109,13 @@ export async function fetchPublicJson(url: URL, maxBytes = 32 * 1024, timeoutMs 
 
 /** Reads a body as UTF-8, or returns null once it exceeds maxBytes. */
 export async function readLimited(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<string | null> {
-  if (!body) return '';
+  const bytes = await readBytes(body, maxBytes);
+  return bytes && new TextDecoder().decode(bytes);
+}
+
+/** Reads a whole body, or cancels it and returns null once it exceeds maxBytes (whatever Content-Length said). */
+export async function readBytes(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<Uint8Array | null> {
+  if (!body) return new Uint8Array();
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -116,7 +124,7 @@ export async function readLimited(body: ReadableStream<Uint8Array> | null, maxBy
     if (done) break;
     size += value.byteLength;
     if (size > maxBytes) {
-      await reader.cancel();
+      await reader.cancel().catch(() => undefined);
       return null;
     }
     chunks.push(value);
@@ -127,5 +135,5 @@ export async function readLimited(body: ReadableStream<Uint8Array> | null, maxBy
     all.set(c, off);
     off += c.byteLength;
   }
-  return new TextDecoder().decode(all);
+  return all;
 }

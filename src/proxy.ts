@@ -2,7 +2,7 @@ import { accessClaims } from './claims';
 import { type Config, LIMITS } from './config';
 import { purposeKey, unseal } from './crypto';
 import { NO_STORE, json, methodNotAllowed } from './http';
-import { USER_AGENT, checkUpstream } from './net';
+import { USER_AGENT, checkUpstream, readBytes } from './net';
 import { issuerFor, prmUrl, rawTarget } from './resource';
 
 /**
@@ -20,18 +20,6 @@ const PROXY_HEADERS = {
 
 function proxyError(status: number, error: string, description: string, extra: Record<string, unknown> = {}): Response {
   return json({ error, error_description: description, ...extra }, status, { 'content-security-policy': PROXY_HEADERS['content-security-policy'] });
-}
-
-/** Caps a request body stream; the upstream fetch fails if the client sends more. */
-function capped(max: number): TransformStream<Uint8Array, Uint8Array> {
-  let seen = 0;
-  return new TransformStream({
-    transform(chunk, ctl) {
-      seen += chunk.byteLength;
-      if (seen > max) ctl.error(new Error('request body too large'));
-      else ctl.enqueue(chunk);
-    },
-  });
 }
 
 /**
@@ -70,38 +58,99 @@ function lifecycle(src: ReadableStream<Uint8Array>, end: (cancelled: boolean) =>
   );
 }
 
-/**
- * Returns a plain (identity) body. Whether the runtime has already decoded a Content-Encoding body is
- * not guaranteed (local workerd hands gzip bytes through), so the first chunk decides: gzip magic
- * bytes are decompressed here, text is passed on, anything else (e.g. brotli) is refused. JSON and
- * SSE never start with 0x1f 0x8b or other control bytes, so the check cannot misread a plain body.
- * Only runs when the upstream declared an encoding, so idle identity SSE streams are not delayed.
- */
-async function decoded(res: Response): Promise<ReadableStream<Uint8Array> | null> {
-  const enc = (res.headers.get('content-encoding') ?? '').trim().toLowerCase();
-  if (!res.body || enc === '' || enc === 'identity') return res.body;
-  const reader = res.body.getReader();
-  const first = await reader.read().catch(() => null);
-  if (!first) return null;
-  const head = first.value ?? new Uint8Array();
-  const rest = new ReadableStream<Uint8Array>(
+/** Throws unless the bytes fed so far are UTF-8 text without C0 controls other than TAB, LF and CR. */
+function textChecker(): (chunk: Uint8Array | null) => void {
+  const td = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+  return (chunk) => {
+    const s = chunk ? td.decode(chunk, { stream: true }) : td.decode();
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(s)) throw new TypeError('upstream body is not text');
+  };
+}
+
+/** Reads until at least `n` bytes or the end, whatever the chunk sizes (empty chunks included). */
+async function prefetch(reader: ReadableStreamDefaultReader<Uint8Array>, n: number, check?: (c: Uint8Array | null) => void) {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let done = false;
+  while (size < n) {
+    const r = await reader.read();
+    if (r.done) {
+      done = true;
+      check?.(null);
+      break;
+    }
+    check?.(r.value);
+    if (r.value.byteLength) {
+      chunks.push(r.value);
+      size += r.value.byteLength;
+    }
+  }
+  const head = new Uint8Array(size);
+  let off = 0;
+  for (const c of chunks) {
+    head.set(c, off);
+    off += c.byteLength;
+  }
+  return { chunks, done, head };
+}
+
+/** The prefetched chunks followed by the rest of `reader`; `check` sees every byte; errors cancel the reader. */
+function replay(p: { chunks: Uint8Array[]; done: boolean }, reader: ReadableStreamDefaultReader<Uint8Array>, check?: (c: Uint8Array | null) => void) {
+  return new ReadableStream<Uint8Array>(
     {
       start(ctl) {
-        if (head.byteLength) ctl.enqueue(head);
-        if (first.done) ctl.close();
+        for (const c of p.chunks) ctl.enqueue(c);
+        if (p.done) ctl.close();
       },
       async pull(ctl) {
-        const r = await reader.read();
-        if (r.done) ctl.close();
-        else ctl.enqueue(r.value);
+        try {
+          const r = await reader.read();
+          if (r.done) {
+            check?.(null);
+            ctl.close();
+          } else {
+            check?.(r.value);
+            ctl.enqueue(r.value);
+          }
+        } catch (e) {
+          await reader.cancel(e).catch(() => undefined);
+          throw e;
+        }
       },
       cancel: (reason) => reader.cancel(reason),
     },
     { highWaterMark: 0 },
   );
-  if (head[0] === 0x1f && head[1] === 0x8b) return rest.pipeThrough(new DecompressionStream('gzip'));
-  const sample = head.subarray(0, 64);
-  return sample.every((b: number) => b >= 0x20 || b === 0x09 || b === 0x0a || b === 0x0d) ? rest : null;
+}
+
+/**
+ * Returns a plain (identity) body, or null after cancelling the upstream body. Identity bodies pass
+ * untouched (SSE is not delayed). For a declared encoding, whether the runtime already decoded it is
+ * not guaranteed (production Workers decode gzip and br; local workerd may not), so: gzip / deflate
+ * magic bytes are decompressed here, and every non-identity body must then be UTF-8 text from the first
+ * byte to the last. A body that is still compressed (br, zstd, …) fails that check instead of being
+ * relayed as text. Decisions never depend on chunk boundaries.
+ */
+async function decoded(res: Response): Promise<ReadableStream<Uint8Array> | null> {
+  const enc = (res.headers.get('content-encoding') ?? '').trim().toLowerCase();
+  if (!res.body || enc === '' || enc === 'identity') return res.body;
+  const raw = res.body.getReader();
+  try {
+    if (!/^(gzip|x-gzip|deflate|br|zstd)$/.test(enc)) throw new TypeError('unsupported content encoding');
+    const p = await prefetch(raw, 2);
+    const h = p.head;
+    let src = replay(p, raw);
+    if ((enc === 'gzip' || enc === 'x-gzip') && h[0] === 0x1f && h[1] === 0x8b) src = src.pipeThrough(new DecompressionStream('gzip'));
+    else if (enc === 'deflate' && h.length >= 2 && (h[0]! & 0x0f) === 8 && ((h[0]! << 8) | h[1]!) % 31 === 0) src = src.pipeThrough(new DecompressionStream('deflate'));
+    const reader = src.getReader();
+    const check = textChecker();
+    // A few bytes are checked before the status is relayed, so a still-compressed body is a clean 502.
+    const q = await prefetch(reader, 16, check);
+    return replay(q, reader, check);
+  } catch {
+    await raw.cancel().catch(() => undefined);
+    return null;
+  }
 }
 
 export async function handleMcp(request: Request, cfg: Config, origin: string, rp: string): Promise<Response> {
@@ -143,10 +192,18 @@ export async function handleMcp(request: Request, cfg: Config, origin: string, r
   // Ask for plain bodies; whatever still arrives encoded is handled by `decoded()` below.
   headers.set('accept-encoding', 'identity');
 
-  let body: ReadableStream<Uint8Array> | null = null;
+  // JSON-RPC messages are read whole: the limit holds whatever Content-Length says (or omits), and an
+  // oversized body is a 413 before anything reaches the upstream.
+  let body: Uint8Array | null = null;
   if (method === 'POST') {
-    if (Number(request.headers.get('content-length') ?? '0') > LIMITS.mcpBody) return proxyError(413, 'request_too_large', 'request body is too large');
-    body = request.body ? request.body.pipeThrough(capped(LIMITS.mcpBody)) : null;
+    const tooLarge = () => proxyError(413, 'request_too_large', 'request body is too large');
+    if (Number(request.headers.get('content-length') ?? '0') > LIMITS.mcpBody) return tooLarge();
+    try {
+      body = await readBytes(request.body, LIMITS.mcpBody);
+    } catch {
+      return proxyError(400, 'invalid_request', 'the request body could not be read');
+    }
+    if (!body) return tooLarge();
   }
 
   // One controller for the whole exchange. Response headers must arrive within 30 s and before the
@@ -207,13 +264,21 @@ export async function handleMcp(request: Request, cfg: Config, origin: string, r
     return new Response(null, { status, headers: out });
   }
 
-  timer = setTimeout(() => ac.abort(), Math.max(0, deadline - Date.now()));
+  // An encoded body is inspected before the headers are relayed: bound that wait like the headers.
+  timer = setTimeout(() => {
+    timedOut = true;
+    ac.abort();
+  }, Math.max(0, Math.min(HEADER_TIMEOUT_MS, deadline - Date.now())));
   const src = await decoded(res);
+  clearTimeout(timer);
   if (!src) {
-    clearTimeout(timer);
-    await drop();
-    return proxyError(502, 'upstream_bad_response', 'the upstream answered with an unsupported content encoding', { upstream_status: status });
+    ac.abort();
+    if (Date.now() >= deadline) return challenge('invalid_token');
+    return timedOut
+      ? proxyError(504, 'upstream_timeout', 'the upstream did not respond in time')
+      : proxyError(502, 'upstream_bad_response', 'the upstream answered with an unsupported or invalid content encoding', { upstream_status: status });
   }
+  timer = setTimeout(() => ac.abort(), Math.max(0, deadline - Date.now()));
   const stream = lifecycle(src, (cancelled) => {
     clearTimeout(timer);
     if (cancelled) ac.abort(); // the client went away: stop the upstream request too

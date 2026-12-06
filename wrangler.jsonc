@@ -14,7 +14,10 @@
     "bindings": [{ "name": "OAUTH_STATE", "class_name": "OAuthState" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OAuthState"] }],
-  "vars": { "AUTH_MODE": "secret" }
+  // Settings (AUTH_MODE, PUBLIC_ORIGIN, UPSTREAM_HOST_ALLOWLIST, ...) live in the Cloudflare dashboard.
+  // Do not add "vars" here: a deploy would overwrite the dashboard values (AUTH_MODE=access could
+  // silently become password-less). keep_vars stops deploys from deleting dashboard variables.
+  "keep_vars": true
   // Optional, see README "Rate limiting": add after confirming your plan supports it.
   // "ratelimits": [{ "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } }]
 }

@@ -10,7 +10,7 @@ These checks need real clients, a real Cloudflare account or controlled DNS, so 
 
 ## Current status
 
-All items below: **not tested** (as of 2026-12-06, v1.2). Local verification done instead is listed at the end.
+All items below: **not tested** (as of 2026-12-06, v1.2.1). Local verification done instead is listed at the end.
 
 ## 0. Preparation
 
@@ -37,6 +37,8 @@ All items below: **not tested** (as of 2026-12-06, v1.2). Local verification don
 | Upgrade from v1.1: existing `TOKEN_KEY` kept, only `TOKEN_KEY_PROVISIONED` added; connections keep working; existing DO migrates | not tested | |
 | `ADMIN_SECRET` with non-ASCII text (e.g. Japanese, emoji) set via dashboard and via `wrangler secret put`: typing it on the page matches | not tested | |
 | Changing / deleting `ADMIN_SECRET` while an authorization page is open → "configuration changed" (409) | not tested | |
+| Dashboard variable `AUTH_MODE=access` (and `PUBLIC_ORIGIN`, `UPSTREAM_HOST_ALLOWLIST`) set, then a Git push / `npm run deploy`: all variables still there and Access mode still active (issue #19) | not tested | |
+| Updating a Deploy-button copy with `git merge upstream/main` + push: `TOKEN_KEY`, `ADMIN_SECRET` and connections kept | not tested | |
 | CPU time per request on Free (dashboard): authorize POST, token, MCP JSON call, SSE stream — all within 10 ms | not tested | |
 | Rate Limiting binding (`ratelimits`) deploys and limits on Free — if not, record "not available on Free" in README | not tested | |
 
@@ -70,7 +72,7 @@ All items below: **not tested** (as of 2026-12-06, v1.2). Local verification don
 | Self-hosted Access application on `<worker>.workers.dev/authorize` (path only) works; if not, with a custom domain + `PUBLIC_ORIGIN` | not tested | |
 | `/authorize/...` shows the Access login; `/token`, `/register`, `/.well-known`, `/mcp` do not | not tested | |
 | `ctx.access.getIdentity()` returns the user; the page does not ask for `ADMIN_SECRET` | not tested | |
-| Different identity mid-flow (second browser profile) → 403 | not tested | |
+| Different identity mid-flow (second browser profile) → 403, also for the language switch and cancel | not tested | |
 | Bypass paths (other host names, preview URLs) → 403 / 421 | not tested | |
 
 ## 4. Egress boundary (issue #9) — controlled domains only
@@ -90,16 +92,19 @@ If private addresses are reachable, document it prominently and make `UPSTREAM_H
 | Item | Status | Evidence |
 |---|---|---|
 | Upstream gzip JSON and gzip SSE arrive decoded; brotli → `502 upstream_bad_response` (or decoded by the runtime — record which) | not tested | |
+| Upstream that ignores `Accept-Encoding: identity` and sends br / zstd: decoded by the production runtime or refused (record which) | not tested | |
 | Client disconnect closes the upstream connection (upstream log) | not tested | |
 | SSE longer than the access-token lifetime ends at expiry; client reconnects or refreshes | not tested | |
 | Upstream slower than 30 s to headers → 504 | not tested | |
-| 16 MiB request body passes; larger → 413 | not tested | |
+| 16 MiB request body passes; larger → 413, also when streamed without `Content-Length` | not tested | |
 
 ## 6. Authorization page in real browsers
 
 | Item | Status | Evidence |
 |---|---|---|
+| On the deployed Worker (not local): consent form submits from Chrome, Safari (macOS / iOS), Firefox, Edge without "Submissions from another site are refused" (issue #18) | not tested | |
 | Chrome, Safari (iOS), Firefox: auth-type options show only relevant fields; without `:has()` support all fields show and still work | not tested | |
+| Password managers: autofill does not put the admin password into upstream fields; a saved password with trailing space is reported, not trimmed | not tested | |
 | Keyboard only: all controls reachable, visible focus, error summary links move focus | not tested | |
 | Screen reader (VoiceOver / NVDA): labels, errors and live messages announced | not tested | |
 | JavaScript disabled: full flow works; reveal/copy buttons hidden | not tested | |
@@ -107,7 +112,8 @@ If private addresses are reachable, document it prominently and make `UPSTREAM_H
 
 ## Local verification already done (not a substitute for the above)
 
-- `npm test`: 129 tests in local workerd with mock upstreams and one real workerd fetch through a local gzip fixture (offline), plus 13 `node --test` cases for `scripts/deploy.mjs` against a mocked wrangler (new / pre-created / existing / migrated / lost / unclear / name override / cleanup). The script's assumptions about the installed wrangler are checked against its source.
+- `npm test`: 149 tests in local workerd with mock upstreams and one real workerd fetch through a local gzip fixture (offline), plus 14 `node --test` cases for `scripts/deploy.mjs` and `wrangler.jsonc` against a mocked wrangler (new / pre-created / existing / migrated / lost / unclear / name override / cleanup / `keep_vars`). The script's assumptions about the installed wrangler are checked against its source.
+- `npm run test:e2e` (CI: Chromium, mobile Chromium, Firefox, WebKit): real browsers against the built Worker in local workerd over self-signed HTTPS; the browser's requests to the proxy are not intercepted. Covers the flows listed in SPEC §17. Before the fix for issue #18 every browser sent `Origin: null` and 9 of 10 flows failed; this suite is what proves the fix. Access mode there is Miniflare's Access emulation, not real Cloudflare Access; the callback is checked by the browser starting the navigation, not by a real client.
 - `scripts/deploy.mjs` was **not** run against real wrangler or a real account.
 - That real-fetch test showed that local workerd hands gzip bodies through **undecoded**; the proxy now decodes gzip itself. Production behaviour is still item 5.
 - `wrangler dev` smoke test (v1): register → authorize → exchange → refresh → replay detection.

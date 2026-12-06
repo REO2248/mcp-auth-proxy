@@ -22,13 +22,18 @@ export const TTL = {
 } as const;
 
 export const LIMITS = {
-  controlBody: 16 * 1024,
-  // The consent form carries the encrypted transaction (≤ 12 KiB), upstream fields and an ADMIN_SECRET
+  // Every limit below is sized from the largest value an earlier stage accepts (test/limits.test.ts),
+  // so nothing this proxy issues is later refused by the proxy itself.
+  // Token/revoke forms: a refresh token (≤ token) plus a CIMD client_id percent-encoded (≤ 3 × 2048).
+  controlBody: 32 * 1024,
+  // The consent form carries the encrypted transaction (≤ tx), upstream fields and an ADMIN_SECRET
   // of any length the platform allows (5 KiB per secret, up to 3× that when percent-encoded).
-  consentBody: 64 * 1024,
-  tx: 12 * 1024,
+  consentBody: 96 * 1024,
+  tx: 32 * 1024,
   mcpBody: 16 * 1024 * 1024,
-  token: 12 * 1024,
+  token: 16 * 1024,
+  // Sealed code payload (stored, never sent): a token's fields plus the redirect URI.
+  code: 24 * 1024,
   // Anonymous (not yet admin-approved) DCR registrations; approved ones are not capped or evicted.
   pending: { maxPending: 200, perSource: 5 },
   upstreamJson: 4096,
