@@ -17,6 +17,8 @@ This project is experimental: it has not been verified against real clients or a
 See README "Security model and limitations" ([日本語](README.ja.md)) and SPEC.md §7–§13. In short:
 
 - Self-hosted, trusted operator only; not a public multi-tenant service.
+- `ADMIN_SECRET` is optional and free-form. Without it, anyone who reaches the Worker can create connections and use it as a public proxy. That is a documented, operator-chosen mode, not a vulnerability. Existing connections stay private in that mode. Weak admin passwords are accepted and are no protection.
+- `TOKEN_KEY` is generated once by `npm run deploy` and never regenerated or overwritten by it (SPEC.md §14.1). A report showing that the script can replace or reveal an existing key is a vulnerability.
 - Upstream credentials live only inside encrypted tokens held by the client. Whoever holds `TOKEN_KEY` can decrypt every token; there is no forward secrecy.
 - Access tokens (15 min) cannot be revoked individually; revocation stops refresh. Emergency response: revoke the upstream credential, or rotate `TOKEN_KEY` (everyone re-authorizes).
 - Egress is limited to public DNS names over https:443 without redirects; DNS rebinding is not prevented by name checks, and whether Cloudflare's network boundary blocks private addresses is unverified. Deployments should set `UPSTREAM_HOST_ALLOWLIST`.

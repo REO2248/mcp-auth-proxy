@@ -13,7 +13,8 @@ A Cloudflare Worker that lets web MCP clients that require OAuth (ChatGPT, Gemin
 >
 > Not yet verified (checklist: [docs/verification.md](docs/verification.md), tracked in issues #9 and #14):
 > - Connecting, refreshing and re-authorizing from ChatGPT, Gemini App and Claude Web (especially Gemini with rotating refresh tokens).
-> - **Free plan**: the Deploy button, CPU time per request (10 ms limit), whether the Rate Limiting binding is available.
+> - **Deploying**: the Deploy button (whether it accepts an empty `ADMIN_SECRET` field, and whether its first build creates `TOKEN_KEY` as designed), `npm run deploy` against a real account, Workers Builds permissions and Worker-name overrides.
+> - **Free plan**: CPU time per request (10 ms limit), whether the Rate Limiting binding is available.
 > - **Cloudflare Access**: protecting only the `/authorize` path on a `workers.dev` host name.
 > - **Egress / SSRF**: that a public name resolving to a private IP cannot be reached from Workers. Until this is confirmed, set `UPSTREAM_HOST_ALLOWLIST`.
 > - Production behaviour of compressed upstream responses and client disconnects; real browsers and assistive technology on the authorization page.
@@ -30,25 +31,32 @@ MCP client ──OAuth──▶ Worker (authorization server: /authorize /token 
 
 ## Deploy
 
-### 1. Create two secrets
+You choose at most one value, the optional admin password. The token encryption key (`TOKEN_KEY`) is created for you.
 
-Both `TOKEN_KEY` and `ADMIN_SECRET` must be **different** 32-byte random values encoded as base64url (43 characters).
+### 1. Choose an admin password (optional)
 
-```sh
-node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
-# or
-openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
-```
+`ADMIN_SECRET` is the password typed on the authorization page to approve each connection. It can be **any text**: any length, any characters including Unicode. It is compared exactly as stored, with no trimming or Unicode normalization. The one exception is a line break (CR or LF): a browser password field cannot send one, so the Worker reports that value as misconfigured.
 
-Without a terminal, open the deployed Worker's home page before configuring it: it shows a setup page with a **Generate** button that creates a value locally in your browser (nothing is sent or saved).
-
-Store `ADMIN_SECRET` in a password manager — you enter it each time you authorize a connection. Changing `TOKEN_KEY` invalidates every connection (everyone re-authorizes).
+- **With a password** (recommended): a long random value from a password manager is safest. Nothing enforces strength and there is no lockout, so a short or guessable password can be guessed, especially without the optional [rate limiter](#rate-limiting-optional). A weak value is accepted, but it is not a security guarantee.
+- **Without a password** (empty or unset): the authorization page skips the admin check, but each connection still needs an explicit approval in the browser. **Anyone who finds your Worker URL can then create connections through it.** They cannot see your existing connections or their credentials. They can, however, use your Worker as a public proxy to any HTTPS MCP server that passes the URL checks. That uses your Workers quota, reaches upstreams from Cloudflare addresses under your account, and may break Cloudflare's or the upstream's terms. Prefer this only for short tests, or combine it with `UPSTREAM_HOST_ALLOWLIST`, the rate limiter or [Cloudflare Access](#cloudflare-access-optional).
+- **Do not use `TOKEN_KEY` as the password.** It is not refused, but anyone who sees the password (shoulder surfing, a synced password manager, a phishing page) could then decrypt and forge every token.
+- **Change or remove it later**:
+  - Set or change it with `npx wrangler secret put ADMIN_SECRET`, or in the dashboard (Worker → Settings → Variables and Secrets).
+  - To remove it, delete the secret there or run `npx wrangler secret delete ADMIN_SECRET`.
+  - A change voids authorization pages that are open at that moment. Existing connections keep working.
 
 ### 2a. Deploy to Cloudflare button
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/REO2248/mcp-auth-proxy)
 
-The button creates the Worker and its Durable Object, and asks for `TOKEN_KEY` and `ADMIN_SECRET` (read from [`.dev.vars.example`](.dev.vars.example), with the descriptions in `package.json`). **Deploying with the button (especially on the Free plan) is not verified yet.** If it fails, use the CLI below.
+The button creates the Worker and its Durable Object and builds it with Workers Builds. It asks only for `ADMIN_SECRET`, read from [`.dev.vars.example`](.dev.vars.example) with the description in `package.json`, and pre-fills the deploy command `npm run deploy`, which creates `TOKEN_KEY` (see below). Keep that command.
+
+**Not verified yet**:
+- Whether the form accepts an empty field. If it does not, either enter a password, or enter any value and delete the `ADMIN_SECRET` secret afterwards.
+- Whether the build's API token can list secrets.
+- How the build names the Worker.
+
+If the button fails, use the CLI below.
 
 ### 2b. CLI
 
@@ -57,10 +65,50 @@ git clone https://github.com/REO2248/mcp-auth-proxy.git
 cd mcp-auth-proxy
 npm ci
 npx wrangler login
-npx wrangler deploy
-npx wrangler secret put TOKEN_KEY     # paste interactively (stays out of shell history)
-npx wrangler secret put ADMIN_SECRET
+npm run deploy                        # the first deploy also creates TOKEN_KEY
+npx wrangler secret put ADMIN_SECRET  # optional; paste interactively (stays out of shell history)
 ```
+
+Use `npm run deploy`, not a bare `npx wrangler deploy`: for a new Worker, the bare command deploys without `TOKEN_KEY` and the Worker stays on its setup page.
+
+### How TOKEN_KEY is created
+
+`TOKEN_KEY` encrypts every token and authorization page. `npm run deploy` ([`scripts/deploy.mjs`](scripts/deploy.mjs)) first asks `wrangler secret list` which secret **names** the target Worker has. It never reads a value. It asks about the same Worker the deploy goes to, using the Workers Builds name override when one is set. Then:
+
+| The target Worker… | What happens |
+|---|---|
+| has `TOKEN_KEY` | A normal deploy. All existing secrets are kept; the key is never read or replaced. |
+| does not exist, or has neither `TOKEN_KEY` nor `TOKEN_KEY_PROVISIONED` | 32 bytes from Node's CSPRNG are uploaded with the marker `TOKEN_KEY_PROVISIONED` through `wrangler deploy --secrets-file`. The file is temporary, readable only by you, and deleted right afterwards. The value never appears in arguments, logs, the repository or the build output. |
+| has `TOKEN_KEY_PROVISIONED` but no `TOKEN_KEY` | The key was lost. Nothing is deployed and the script prints the recovery steps (below). It never silently creates a new key. |
+| cannot be checked (not signed in, missing permission, network error, unexpected output, extra flags or `CLOUDFLARE_ENV`) | Nothing is deployed and nothing is generated. |
+
+- Keep the `TOKEN_KEY_PROVISIONED` secret: it is only a marker (value `1`).
+- The script needs no permission beyond deploying. According to Cloudflare's documentation, the tokens from `wrangler login` and from Workers Builds include Workers Scripts (edit), which covers listing secrets. This is not verified on a real account.
+- Known limit: two *first* deploys of one Worker started at the same moment can each create a key. The last one wins, and tokens issued in between stop working (reconnect). Later deploys never generate a key.
+
+**Setting TOKEN_KEY by hand**: use this for custom flags or environments, or if you prefer to manage the key yourself. Create 32 random bytes as base64url (43 characters):
+
+```sh
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+# or
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+```
+
+Then set it as a secret:
+- on an existing Worker, with `npx wrangler secret put TOKEN_KEY` or in the dashboard;
+- on a new Worker, put it in a secrets file and run `npx wrangler deploy --secrets-file <file>`.
+
+The Worker's setup page also has a **Generate** button that creates a value in your browser. `npm run deploy` respects a `TOKEN_KEY` you set and never replaces it.
+
+**Recovering TOKEN_KEY**: if `TOKEN_KEY` was deleted on a Worker that already worked, either:
+- restore the original value with `npx wrangler secret put TOKEN_KEY`, or
+- start over with a new key, which makes every client reconnect: run `npx wrangler secret delete TOKEN_KEY_PROVISIONED`, then `npm run deploy`.
+
+To rotate the key on purpose, set a new value with `npx wrangler secret put TOKEN_KEY`. That too signs every client out.
+
+**Upgrading from 1.1**:
+- Your `TOKEN_KEY` and connections are kept. The first `npm run deploy` only adds `TOKEN_KEY_PROVISIONED`.
+- One meaning changed: with `AUTH_MODE=secret` (the default), an empty or missing `ADMIN_SECRET` used to disable the Worker. It now means "no admin password" (see above).
 
 ### 3. Check the setup
 
@@ -74,7 +122,7 @@ Workers Free allows 100,000 requests per day and 10 ms CPU per request; SQLite D
 
 1. Open `https://<worker>/` and copy the MCP URL (`https://<worker>/mcp`).
 2. Add it to your client as a custom connector / remote MCP server.
-3. The client opens the authorization page. Check where you will be sent back to, sign in with the admin secret, enter the upstream MCP URL, choose its authentication (none, Bearer or Basic) and add any extra headers (Access service token, API-key headers), then approve.
+3. The client opens the authorization page. Check where you will be sent back to, enter the admin password if one is set, enter the upstream MCP URL, choose its authentication (none, Bearer or Basic) and add any extra headers (Access service token, API-key headers), then approve.
 
 **Labels.** To keep several connections apart, use `https://<worker>/mcp/<label>` (letters, digits, `-` and `_`, up to 4 segments). A label is only a name: it never selects the upstream. Some clients only use the root discovery documents; if a labelled URL fails, use `/mcp`.
 
@@ -100,10 +148,10 @@ From official documentation (December 2026). **Not verified with the real client
 
 ## Cloudflare Access (optional)
 
-The default protection is `ADMIN_SECRET`. Alternatively, protect the authorization page with Cloudflare Access identities:
+The default protection is `ADMIN_SECRET` (or none, if it is empty). Alternatively, protect the authorization page with Cloudflare Access identities:
 
 1. In Zero Trust → Access → Applications, create a self-hosted application for **only** the path `<worker>.<account>.workers.dev/authorize`. Do not protect `/token`, `/register`, `/revoke`, `/.well-known` or `/mcp` (clients would hit the Access login page).
-2. Set `"AUTH_MODE": "access"` in `wrangler.jsonc` `vars` and deploy. `ADMIN_SECRET` is then not required.
+2. Set `"AUTH_MODE": "access"` in `wrangler.jsonc` `vars` and deploy. `ADMIN_SECRET` is then ignored, and Access mode never falls back to "no password", even when `ADMIN_SECRET` is empty.
 3. The Worker reads the identity with `ctx.access.getIdentity()`, which only exists when Access authenticated the request. Without it, or if the identity changes during an authorization, it answers 403 (fail closed). `Cf-Access-*` request headers are never trusted.
 
 Path-level Access on a `workers.dev` host name is not verified. If it does not work, attach a custom domain and pin it with `PUBLIC_ORIGIN`.
@@ -114,9 +162,10 @@ If the **upstream** is protected by Cloudflare Access, tick "Cloudflare Access s
 
 | Name | Kind | Default | Meaning |
 |---|---|---|---|
-| `TOKEN_KEY` | Secret | (required) | 32 random bytes, base64url (43 characters) |
-| `ADMIN_SECRET` | Secret | (required in `secret` mode) | 43–256 visible ASCII characters with at least 16 distinct characters; different from `TOKEN_KEY`. Generate it like `TOKEN_KEY`. These checks catch mistakes; they cannot measure entropy. |
-| `AUTH_MODE` | Var | `secret` | `secret` or `access` |
+| `TOKEN_KEY` | Secret | created by `npm run deploy` | 32 random bytes, base64url (43 characters). The format check catches mistakes such as placeholders; it cannot measure entropy. |
+| `TOKEN_KEY_PROVISIONED` | Secret | set by `npm run deploy` | Marker that the key was created once, so a lost key is reported instead of silently replaced. Not read by the Worker. |
+| `ADMIN_SECRET` | Secret | none = no admin password | Any text, compared exactly (no trimming or normalization), up to the platform's secret size limit; no line breaks. Empty or unset: no admin password (see [Deploy](#1-choose-an-admin-password-optional)). |
+| `AUTH_MODE` | Var | `secret` | `secret` or `access`. Any other value disables the Worker. |
 | `PUBLIC_ORIGIN` | Var | none | e.g. `https://mcp.example.com`; any other host name gets 421 |
 | `UPSTREAM_HOST_ALLOWLIST` | Var | none | e.g. `api.example.com,.tools.example.net` (a leading `.` matches subdomains). Invalid entries make the Worker fail closed. **Recommended** until the egress boundary is verified. |
 
@@ -134,7 +183,9 @@ It applies per client IP (as an HMAC, never stored raw) to `POST /authorize`, `/
 
 ## Security model and limitations
 
-- **What is verified**: only by automated tests in local workerd with mock upstreams (117 tests: OAuth flows, replay handling, token schema, egress name checks, redirects, caching options, streaming, compression, UI escaping). Nothing has been verified on production Cloudflare or with real clients.
+- **What is verified**: only automated tests, all offline. 129 tests run in local workerd with mock upstreams: OAuth flows, auth modes, replay handling, token schema, egress name checks, redirects, caching options, streaming, compression and UI escaping. Another 13 test the deploy script against a mocked wrangler. Nothing has been verified on production Cloudflare or with real clients.
+- **No admin password**: anyone who reaches the Worker can create connections and relay traffic through it (see [Deploy](#1-choose-an-admin-password-optional)). Existing connections stay private: their credentials live only inside the tokens their clients hold. The URL checks, size limits, registration admission, optional rate limiter and allowlist all still apply. Unauthenticated visitors can also make the Worker fetch a client's metadata document, one fetch per explicit "check" with the same URL checks. That is no more than the proxy itself allows.
+- **Admin password strength**: whatever you set is accepted. A weak password is no real protection, because there is no lockout and rate limiting is optional and approximate.
 - **Token contents**: access and refresh tokens carry the upstream URL and headers, encrypted. A stolen token works through the proxy until it expires. Whoever holds `TOKEN_KEY` can decrypt every token; there is no forward secrecy.
 - **The AI uses upstream permissions**: the client's AI can act with the credentials you entered. Use least-privilege upstream credentials.
 - **Revocation delay**: access tokens (15 min) are stateless and cannot be revoked individually; revocation stops refresh only. Streams also end at access-token expiry. In an emergency, revoke the upstream credential (most reliable) or rotate `TOKEN_KEY`.
@@ -142,7 +193,7 @@ It applies per client IP (as an HMAC, never stored raw) to `POST /authorize`, `/
 - **Code replay**: a reused authorization code revokes its grant only if it is presented with the original issuer, client, redirect URI and PKCE verifier; other presentations are rejected without side effects.
 - **Client metadata**: CIMD contents are checked once at authorization and fixed into the grant. Changing or withdrawing the document does not revoke existing grants.
 - **Storage retention**: expired rows are ignored immediately and deleted by an alarm shortly after their deadline (codes and transactions) or within an hour (registrations, grants) — not at an exact instant. Deleted rows can remain in Durable Object point-in-time recovery for up to 30 days; encrypted code payloads there need both `TOKEN_KEY` and the code.
-- **Egress / SSRF**: upstream and metadata URLs must be `https` on port 443 with a public DNS name; IP literals, localhost, special-use and internal names, userinfo and the proxy's own host are refused; redirects are never followed. Name checks cannot stop DNS rebinding or a public name that resolves to a private address; whether Cloudflare blocks such fetches is **unverified**, and `global_fetch_strictly_public` is not a private-network firewall. Use `UPSTREAM_HOST_ALLOWLIST` and do not give the admin secret to untrusted people.
+- **Egress / SSRF**: upstream and metadata URLs must be `https` on port 443 with a public DNS name; IP literals, localhost, special-use and internal names, userinfo and the proxy's own host are refused; redirects are never followed. Name checks cannot stop DNS rebinding or a public name that resolves to a private address; whether Cloudflare blocks such fetches is **unverified**, and `global_fetch_strictly_public` is not a private-network firewall. Use `UPSTREAM_HOST_ALLOWLIST`, do not give the admin password to untrusted people, and keep in mind that without a password anyone is "trusted".
 - **Caching**: upstream and metadata fetches use `cache: "no-store"`, so Cloudflare's cache is bypassed for origins outside Cloudflare. Caches operated by the upstream itself (or cache rules of an upstream zone on Cloudflare) are outside the proxy's control.
 - **Compression**: the proxy asks upstreams for identity encoding and decodes gzip itself if needed; other encodings (e.g. brotli) are refused with `502 upstream_bad_response`.
 - **Upstream behaviour** (for example an upstream echoing credentials in a response) is outside the protection.
@@ -152,7 +203,10 @@ It applies per client IP (as an HMAC, never stored raw) to `POST /authorize`, `/
 
 | Symptom | What to check |
 |---|---|
-| `/healthz` says `misconfigured: …` | Fix the named settings. `TOKEN_KEY` must be 43 base64url characters; `ADMIN_SECRET` at least 43 characters and different. Upgrading from v1: 32–42 character admin secrets are no longer accepted. |
+| `/healthz` says `misconfigured: …` | Fix the named settings. `TOKEN_KEY is missing`: deploy with `npm run deploy`, or see [Recovering TOKEN_KEY](#how-token_key-is-created). `ADMIN_SECRET contains a line break`: set it again without one. |
+| `npm run deploy` stops with "Could not tell whether TOKEN_KEY already exists" | Sign in to the right account (`npx wrangler whoami`) with permission to edit Workers. Or set `TOKEN_KEY` by hand and deploy with wrangler directly. |
+| `npm run deploy` stops with "TOKEN_KEY is missing on this Worker" | The key was deleted. Follow [Recovering TOKEN_KEY](#how-token_key-is-created). |
+| The authorization page says the configuration changed | `ADMIN_SECRET` or `AUTH_MODE` changed while the page was open. Start the connection again from the client. |
 | "This client is not registered … or its registration expired" | Unused registrations are deleted after 7 days (or pushed out by newer anonymous registrations), or the client registered under another label. Remove and add the connector again. |
 | `invalid_client` "unknown or expired client; register again" at `/token` | Same as above: the client must register again. |
 | A labelled URL fails | The client may ignore `resource` / the protected-resource metadata. Use `/mcp`. |
@@ -168,11 +222,11 @@ It applies per client IP (as an HMAC, never stored raw) to `POST /authorize`, `/
 npm ci
 npm run typecheck   # tsc (strict)
 npm run lint        # tsc with extra checks (unused code, implicit returns, …); there is no separate linter
-npm test            # Vitest + @cloudflare/vitest-plugin in workerd (117 tests, offline)
+npm test            # Vitest in workerd (129 tests) + node --test for scripts/deploy.mjs (13 tests); offline
 npm run build       # wrangler deploy --dry-run
 ```
 
-To run locally, copy `.dev.vars.example` to `.dev.vars`, fill in values and run `npx wrangler dev --local-protocol https` (plain http gets 421). `global_fetch_strictly_public` has no effect in local workerd.
+To run locally, copy `.dev.vars.example` to `.dev.vars`, set `ADMIN_SECRET` (or leave it empty), add a `TOKEN_KEY` line as the file explains, and run `npx wrangler dev --local-protocol https` (plain http gets 421). `global_fetch_strictly_public` has no effect in local workerd.
 
 ## License
 

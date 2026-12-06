@@ -23,8 +23,9 @@ export const TTL = {
 
 export const LIMITS = {
   controlBody: 16 * 1024,
-  // The consent form carries the encrypted transaction (≤ 12 KiB) plus upstream fields.
-  consentBody: 32 * 1024,
+  // The consent form carries the encrypted transaction (≤ 12 KiB), upstream fields and an ADMIN_SECRET
+  // of any length the platform allows (5 KiB per secret, up to 3× that when percent-encoded).
+  consentBody: 64 * 1024,
   tx: 12 * 1024,
   mcpBody: 16 * 1024 * 1024,
   token: 12 * 1024,
@@ -41,15 +42,17 @@ export const ROTATE_CONFIDENTIAL_REFRESH = true;
 
 export interface Config {
   tokenKey: Uint8Array;
+  /** Exactly as configured, never trimmed or normalized. Null in the `access` and `none` modes. */
   adminSecret: string | null;
-  authMode: 'secret' | 'access';
+  /** Effective mode. `none`: AUTH_MODE=secret (the default) with ADMIN_SECRET empty or unset. */
+  authMode: 'secret' | 'access' | 'none';
   publicOrigin: string | null;
   upstreamAllowlist: string[];
 }
 
 const PLACEHOLDER = /placeholder|change[-_ ]?me|example|replace|your[-_ ]/i;
-// Format checks only: they reject obvious mistakes (placeholders, short or repetitive values) but
-// cannot measure entropy. Generate both values with a CSPRNG as the README shows.
+// TOKEN_KEY format checks only: they reject obvious mistakes (placeholders, short or repetitive
+// values) but cannot measure entropy. `npm run deploy` generates it with a CSPRNG.
 const variedEnough = (s: string) => new Set(s).size >= 16;
 const HOST_RULE = /^\.?[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
 
@@ -76,12 +79,14 @@ export function checkConfig(env: Env): { cfg: Config | null; problems: string[] 
   const mode = env.AUTH_MODE === undefined || env.AUTH_MODE === '' ? 'secret' : env.AUTH_MODE;
   if (mode !== 'secret' && mode !== 'access') problems.push('AUTH_MODE is invalid');
 
+  // ADMIN_SECRET is whatever the operator chose: no length, character or strength rules. The one
+  // refusal is a line break, which a browser password field strips, so that value could never match.
   let adminSecret: string | null = null;
+  let effective: Config['authMode'] = mode === 'access' ? 'access' : 'secret';
   if (mode === 'secret') {
     const s = env.ADMIN_SECRET ?? '';
-    if (!s) problems.push('ADMIN_SECRET is missing');
-    else if (s.length < 43 || s.length > 256 || !/^[\x21-\x7e]+$/.test(s) || PLACEHOLDER.test(s) || !variedEnough(s)) problems.push('ADMIN_SECRET is invalid');
-    else if (s === rawKey) problems.push('ADMIN_SECRET must differ from TOKEN_KEY');
+    if (s === '') effective = 'none';
+    else if (/[\r\n]/.test(s)) problems.push('ADMIN_SECRET contains a line break, which a browser password field cannot submit');
     else adminSecret = s;
   }
 
@@ -104,7 +109,7 @@ export function checkConfig(env: Env): { cfg: Config | null; problems: string[] 
   if (upstreamAllowlist.some((h) => !HOST_RULE.test(h))) problems.push('UPSTREAM_HOST_ALLOWLIST is invalid');
 
   if (problems.length > 0 || !tokenKey) return { cfg: null, problems };
-  return { cfg: { tokenKey, adminSecret, authMode: mode as Config['authMode'], publicOrigin, upstreamAllowlist }, problems };
+  return { cfg: { tokenKey, adminSecret, authMode: effective, publicOrigin, upstreamAllowlist }, problems };
 }
 
 /** Returns null for any missing, malformed or placeholder value: the Worker then fails closed. */

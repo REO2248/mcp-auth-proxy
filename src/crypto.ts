@@ -37,7 +37,7 @@ export async function pkceMatches(verifier: string, challenge: string): Promise<
   return timingSafeEqual(te.encode(b64u(await sha256(verifier))), te.encode(challenge));
 }
 
-export type Purpose = 'tx' | 'access' | 'refresh' | 'code' | 'code-index' | 'code-bind' | 'rate' | 'source';
+export type Purpose = 'tx' | 'access' | 'refresh' | 'code' | 'code-index' | 'code-bind' | 'rate' | 'source' | 'auth-config';
 
 async function hkdf(ikm: Uint8Array, salt: Uint8Array, info: string): Promise<Uint8Array> {
   const base = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
@@ -65,7 +65,7 @@ export function codePayloadKey(master: Uint8Array, code: string): Promise<Uint8A
   return hkdf(master, te.encode(code), 'mcp-auth-proxy/v1/code-payload');
 }
 
-export async function hmacHex(master: Uint8Array, purpose: 'code-index' | 'code-bind' | 'rate' | 'source', data: string): Promise<string> {
+export async function hmacHex(master: Uint8Array, purpose: 'code-index' | 'code-bind' | 'rate' | 'source' | 'auth-config', data: string): Promise<string> {
   const key = await crypto.subtle.importKey('raw', await purposeKey(master, purpose), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, te.encode(data)));
   return [...mac].map((b) => b.toString(16).padStart(2, '0')).join('');

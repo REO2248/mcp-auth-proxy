@@ -86,11 +86,12 @@ const langLinks = (lang: Lang, path: string) => {
 const copyButton = (lang: Lang, target: string) =>
   `<button type="button" class="small" data-copy="${target}" data-done="${esc(t(lang, 'copied'))}" hidden>${esc(t(lang, 'copy'))}</button>`;
 
-export function homePage(lang: Lang, origin: string): Response {
+export function homePage(lang: Lang, origin: string, noAuth: boolean): Response {
   const root = `${origin}/mcp`;
   const L = (k: Msg, v: Record<string, string> = {}) => esc(t(lang, k, v));
   const body = `<div class="top"><h1>${L('home.title')}</h1>${langLinks(lang, '/')}</div>
 <p class="card warn">${L('experimental')}</p>
+${noAuth ? `<p class="card warn" role="note">${L('noauth.home')}</p>` : ''}
 <p>${L('home.intro')}</p>
 <section class="card" aria-labelledby="u"><h2 id="u">${L('home.url')}</h2>
 <div class="with-btn"><code id="mcp-url" class="host">${esc(root)}</code>${copyButton(lang, 'mcp-url')}</div>
@@ -143,6 +144,8 @@ export interface ConsentView {
   checked: boolean;
   redirectUri: string;
   askSecret: boolean;
+  /** No admin password configured: show the public-proxy warning. */
+  noAuth: boolean;
   askUpstream: boolean;
   errors?: FieldError[];
   retained?: Retained;
@@ -216,6 +219,7 @@ ${v.clientName ? `<dt>${L('client.name')}</dt><dd>${esc(v.clientName)}</dd>` : '
 </dl><p class="hint">${L(note)}</p></section>
 <form method="post" action="${esc(v.action)}" data-once>
 <input type="hidden" name="tx" value="${esc(v.tx)}"><input type="hidden" name="lang" value="${lang}">
+${v.noAuth ? `<p class="card warn" role="note">${L('noauth.consent')}</p>` : ''}
 ${v.askSecret ? `<section class="card" aria-labelledby="si"><h2 id="si">${L('step.signin')}</h2>${input('admin_secret', t(lang, 'admin.label'), 'password', { hint: t(lang, 'admin.hint'), required: true, ac: 'current-password' })}</section>` : ''}
 ${upstream}
 <div class="actions">

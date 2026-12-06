@@ -89,10 +89,11 @@ export function codeClaims(o: O | null, e: Expect): CodeClaims | null {
   };
 }
 
-/** Consent transaction: bound to the issuer, the auth mode it started under and, once known, the subject. */
+/** Consent transaction: bound to the issuer, the auth configuration it started under and, once known, the subject. */
 export interface Tx {
   iss: string;
-  mode: 'secret' | 'access';
+  /** `access`, `none` or `secret:<keyed digest of ADMIN_SECRET>`. */
+  mode: string;
   cid: string;
   ru: string;
   cc: string;
@@ -106,7 +107,7 @@ export interface Tx {
 }
 
 export function txClaims(o: O | null, e: Omit<Expect, 'aud'>): Tx | null {
-  if (!o || o['iss'] !== e.iss || (o['mode'] !== 'secret' && o['mode'] !== 'access') || !timesOk(o, e.now, TTL.tx)) return null;
+  if (!o || o['iss'] !== e.iss || !/^(access|none|secret:[0-9a-f]{64})$/.test(String(o['mode'])) || !timesOk(o, e.now, TTL.tx)) return null;
   if (!text(o['cid']) || !text(o['ru']) || !S256.test(String(o['cc'])) || !ID16.test(String(o['tid'])) || !ID32.test(String(o['csrf']))) return null;
   if (o['st'] !== null && !text(o['st'], 1024)) return null;
   if (o['sub'] !== null && !text(o['sub'], 512)) return null;
