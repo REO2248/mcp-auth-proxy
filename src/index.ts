@@ -1,9 +1,10 @@
-import { type Env, gatewayOrigin, loadConfig } from './config';
+import { type Env, checkConfig, gatewayOrigin } from './config';
 import { headOf, json, methodNotAllowed, NO_STORE } from './http';
+import { pickLang } from './i18n';
 import { authorizationServerMetadata, authorizeGet, authorizePost, makeCtx, protectedResourceMetadata, register, revoke, token } from './oauth';
 import { handleMcp } from './proxy';
 import { parseRoute, rawTarget } from './resource';
-import { homePage } from './ui';
+import { homePage, setupPage } from './ui';
 
 export { OAuthState } from './state';
 
@@ -13,22 +14,28 @@ async function route(request: Request, env: Env, exec: ExecutionContext): Promis
   const { path, query } = rawTarget(request.url);
   const r = parseRoute(path);
   const method = request.method;
-  const cfg = loadConfig(env);
+  const { cfg, problems } = checkConfig(env);
 
   if (r.kind === 'health') {
     if (method !== 'GET' && method !== 'HEAD') return methodNotAllowed('GET, HEAD');
-    return headOf(new Response(cfg ? 'ok' : 'misconfigured', { status: cfg ? 200 : 503, headers: { 'content-type': 'text/plain', ...NO_STORE } }), method);
+    // Names of the settings to fix, never their values.
+    const text = cfg ? 'ok' : `misconfigured: ${problems.join('; ')}`;
+    return headOf(new Response(text, { status: cfg ? 200 : 503, headers: { 'content-type': 'text/plain; charset=utf-8', ...NO_STORE } }), method);
   }
   if (r.kind === 'none') return notFound();
-  // Fail closed: without valid secrets nothing but the health check answers.
-  if (!cfg) return json({ error: 'server_misconfigured', error_description: 'TOKEN_KEY / ADMIN_SECRET are missing or invalid' }, 503);
+  const lang = pickLang(r.kind === 'home' ? new URLSearchParams(query ?? '').get('lang') : null, request.headers.get('accept-language'));
+  if (r.kind === 'home' && method !== 'GET' && method !== 'HEAD') return methodNotAllowed('GET, HEAD');
+  // Fail closed: without valid secrets only the health check and the setup page answer.
+  if (!cfg) {
+    if (r.kind === 'home') return headOf(setupPage(lang, problems), method);
+    return json({ error: 'server_misconfigured', error_description: 'the proxy is not configured; see /healthz' }, 503);
+  }
   const origin = gatewayOrigin(request, cfg);
   if (!origin) return new Response('Misdirected Request', { status: 421, headers: NO_STORE });
 
   switch (r.kind) {
     case 'home':
-      if (method !== 'GET' && method !== 'HEAD') return methodNotAllowed('GET, HEAD');
-      return headOf(homePage(origin), method);
+      return headOf(homePage(lang, origin), method);
     case 'mcp':
       return handleMcp(request, cfg, origin, r.rp);
     case 'prm':

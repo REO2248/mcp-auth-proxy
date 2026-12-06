@@ -1,59 +1,102 @@
-# 実機検証チェックリスト
+# Live verification checklist
 
-自動テストでは確認できない項目です。各項目には、検証日、確認したもの（クライアント名と画面の版、Cloudflare のプラン）、結果（pass / fail / not tested）を記録してください。**スクリーンショットやログに token・code・上流の資格情報を残さないこと。**
+These checks need real clients, a real Cloudflare account or controlled DNS, so automated tests cannot cover them. Tracked in GitHub issues #9 (egress) and #14 (clients and deployment). **Status values: `not tested` / `pass` / `fail` / `blocked` (say why).** Never mark an item `pass` without evidence.
 
-## 0. 準備
+## Rules for evidence
 
-- [ ] 管理下のテスト用上流 MCP サーバーを用意する。固定ヘッダーで保護し、テスト専用の資格情報を使う。2025 系と 2026-07-28 系の両方が望ましい。
-- [ ] 新しい Cloudflare アカウント、またはテスト用の Worker 名にデプロイし、`/healthz` が `ok` を返すことを確認する。
+- Record: date (UTC), tester, proxy commit SHA, client name and app/web version, Cloudflare plan, region if relevant.
+- Evidence = sanitized notes or screenshots. **Never include tokens, authorization codes, `TOKEN_KEY`, `ADMIN_SECRET`, upstream credentials, upstream URLs with secrets, or full request/response dumps** in issues, commits or public artifacts.
+- Use a dedicated test upstream with throwaway credentials, a dedicated Worker name and, for egress tests, only domains and addresses you control. No scanning of third-party hosts.
 
-## 1. デプロイ
+## Current status
 
-- [ ] **Deploy to Cloudflare ボタン（Free プラン）**: 公開リポジトリから新規に作成する。
-  - Worker と SQLite DO が自動で作られること。
-  - `TOKEN_KEY` と `ADMIN_SECRET` の入力欄に説明文が表示されること。
-  - Secrets を設定する前は `/healthz` が 503 を返し、設定後は 200 を返すこと。
-- [ ] **CLI**: `npx wrangler deploy` を実行した後に `wrangler secret put` を2回実行する手順で、同じ結果になること。
-- [ ] **Rate Limiting binding**: README の手順で `ratelimits` を追加した構成が、Free プランでデプロイできるか。できない場合は README に「Free では不可」と記録する。
-- [ ] 実際の Free プランで、1回の MCP 呼び出しの CPU 時間が上限（10 ms）に収まっていることをダッシュボードで確認する。
+All items below: **not tested** (as of 2026-12-06, commit containing v1.1). Local verification done instead is listed at the end.
 
-## 2. クライアント（各クライアントで `/mcp` と `/mcp/<label>` の両方を試す）
+## 0. Preparation
 
-| 確認項目 | ChatGPT | Gemini App | Claude Web |
+| Item | Status | Evidence |
+|---|---|---|
+| Test upstream MCP servers you control (2025-style Streamable HTTP with sessions and GET SSE; 2026-07-28 stateless), protected by a static header | not tested | |
+| Fresh Worker name / account; `/healthz` → `ok` after secrets | not tested | |
+
+## 1. Deployment (issue #14)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Deploy to Cloudflare button on the **Free** plan: Worker + SQLite DO created; `TOKEN_KEY` / `ADMIN_SECRET` prompted with descriptions | not tested | |
+| Before secrets: `/healthz` = `503 misconfigured: …`, `/` = setup page; after: `ok` | not tested | |
+| CLI: `wrangler deploy` + 2 × `wrangler secret put` gives the same result | not tested | |
+| Upgrade from v1 with a 32–42 character `ADMIN_SECRET`: `/healthz` names it, new value fixes it; existing DO migrates (approved registrations kept) | not tested | |
+| CPU time per request on Free (dashboard): authorize POST, token, MCP JSON call, SSE stream — all within 10 ms | not tested | |
+| Rate Limiting binding (`ratelimits`) deploys and limits on Free — if not, record "not available on Free" in README | not tested | |
+
+## 2. Clients (issue #14) — test both `/mcp` and `/mcp/<label>`
+
+| Check | ChatGPT | Gemini App | Claude Web |
 |---|---|---|---|
-| カスタム MCP URL の登録 | | | |
-| 使われた登録方式（CIMD / DCR / 手動） | | | |
-| DCR の場合の `token_endpoint_auth_method` | | | |
-| 認可要求に `resource` が含まれるか | | | |
-| PRM の `authorization_servers` に従うか（ラベル付き URL が動くか） | | | |
-| callback URL と RFC 9207 `iss` の処理 | | | |
-| 認可画面 → callback → tools/list | | | |
-| tools/call（JSON と SSE） | | | |
-| 15 分後の refresh（rotation で失敗しないか） | | | |
-| refresh の同時実行や再試行で再認可を求められるか | | | |
-| 接続を削除したときに revoke が呼ばれるか | | | |
-| 再認可（同じ URL で上流を変えた場合） | | | |
-| MCP リクエストに `Origin` ヘッダーが付くか | | | |
+| Custom MCP URL accepted | not tested | not tested | not tested |
+| Discovery path used (PRM → `authorization_servers`, root AS metadata only?) | | | |
+| Registration used (CIMD / DCR / manual) and the CIMD URL or DCR `token_endpoint_auth_method` | | | |
+| `resource` sent in authorize and token requests | | | |
+| Callback accepted with RFC 9207 `iss` | | | |
+| Authorization page → callback → `tools/list` | | | |
+| `tools/call` with JSON and with SSE responses | | | |
+| Refresh after 15 min succeeds; **rotation** accepted (Gemini especially) | | | |
+| Concurrent / retried refresh: does the client trigger reuse detection? | | | |
+| Revocation called when the connector is removed? Grant actually revoked? | | | |
+| Re-authorization with a changed upstream on the same URL | | | |
+| Behaviour on `502 upstream_auth_error` and on `401 invalid_token` | | | |
+| `Origin` header present on MCP requests? | | | |
+| Long `state` / long redirect URI accepted | | | |
 
-- **ChatGPT**: CIMD（`https://chatgpt.com/oauth/client.json`）で、token endpoint の認証に `none` を使うか。
-- **Gemini**: rotation する refresh で接続が切れないか。切れる場合、Gemini の DCR 登録が confidential client なら、`ROTATE_CONFIDENTIAL_REFRESH=false` の採用を検討する（SPEC §8）。public client なら仕様上は変更できないので、記録して判断を仰ぐ。
-- **Claude Web**: CIMD の client_id URL を記録する。
+- **ChatGPT**: confirm the token endpoint is called with `none` (CIMD).
+- **Gemini**: if rotating refresh tokens break the connection, record whether Gemini's DCR registration is confidential. Only a confidential client could use `ROTATE_CONFIDENTIAL_REFRESH = false` (SPEC §8); public clients must rotate.
+- **Claude Web**: record the CIMD client ID URL.
 
-## 3. Cloudflare Access（任意機能）
+## 3. Cloudflare Access (optional mode)
 
-- [ ] `AUTH_MODE=access` にし、Access の self-hosted アプリケーションを `<worker>.workers.dev/authorize` のパスで作成する。workers.dev でパス単位の保護ができるかどうかを記録する。できなければ独自ドメインで確認する。
-- [ ] `/authorize/...` に Access のログインが出ること。`/token/...`・`/register/...`・`/.well-known/...`・`/mcp...` には出ないこと。
-- [ ] Access を通らない経路（別の hostname、preview）で認可フォームを POST しても 403 になること。
+| Item | Status | Evidence |
+|---|---|---|
+| Self-hosted Access application on `<worker>.workers.dev/authorize` (path only) works; if not, with a custom domain + `PUBLIC_ORIGIN` | not tested | |
+| `/authorize/...` shows the Access login; `/token`, `/register`, `/.well-known`, `/mcp` do not | not tested | |
+| `ctx.access.getIdentity()` returns the user; the page does not ask for `ADMIN_SECRET` | not tested | |
+| Different identity mid-flow (second browser profile) → 403 | not tested | |
+| Bypass paths (other host names, preview URLs) → 403 / 421 | not tested | |
 
-## 4. ネットワーク境界（管理下の宛先だけで行う）
+## 4. Egress boundary (issue #9) — controlled domains only
 
-- [ ] 自分が管理するドメインに、`127.0.0.1`、`10.0.0.1`、`169.254.169.254`、`::1` を指す A / AAAA レコードを作る。それを上流に指定し、Worker の fetch が到達しないこと（エラーになること）を確認する。
-- [ ] 同じ zone の、Access / WAF で保護されたホストを上流にしたとき、保護を迂回しないこと（`global_fetch_strictly_public`）。
-- [ ] 上流が 302 を返したとき、redirect 先に通信が発生しないこと（redirect 先のアクセスログで確認する）。
+| Item | Status | Evidence |
+|---|---|---|
+| Your domain with A/AAAA → `127.0.0.1`, `10.0.0.1`, `169.254.169.254`, `::1`: Worker fetch fails (no connection to private space) | not tested | |
+| Low-TTL record switched between public and private address (rebinding) during repeated MCP calls: private address never reached | not tested | |
+| Same-zone host protected by Access/WAF as upstream: protection not bypassed (`global_fetch_strictly_public`) | not tested | |
+| Upstream answering 302: no request reaches the redirect target (check its access log) | not tested | |
+| Upstream sending `Cache-Control: public, max-age=…` with per-credential content: second credential never sees the first one's response | not tested | |
 
-## 5. ストリーミングとサイズ
+If private addresses are reachable, document it prominently and make `UPSTREAM_HOST_ALLOWLIST` the required configuration.
 
-- [ ] 上流が gzip / br で返した JSON と SSE が、正しく解凍されて届くこと。
-- [ ] クライアントが SSE を切断したとき、上流側の接続も閉じること。
-- [ ] 15 分を超える SSE が期限で終了し、クライアントが再接続またはエラー処理をすること。
-- [ ] 長い state と長い redirect URI でも、callback URL が各クライアントで受理されること。
+## 5. Streaming and sizes
+
+| Item | Status | Evidence |
+|---|---|---|
+| Upstream gzip JSON and gzip SSE arrive decoded; brotli → `502 upstream_bad_response` (or decoded by the runtime — record which) | not tested | |
+| Client disconnect closes the upstream connection (upstream log) | not tested | |
+| SSE longer than the access-token lifetime ends at expiry; client reconnects or refreshes | not tested | |
+| Upstream slower than 30 s to headers → 504 | not tested | |
+| 16 MiB request body passes; larger → 413 | not tested | |
+
+## 6. Authorization page in real browsers
+
+| Item | Status | Evidence |
+|---|---|---|
+| Chrome, Safari (iOS), Firefox: auth-type options show only relevant fields; without `:has()` support all fields show and still work | not tested | |
+| Keyboard only: all controls reachable, visible focus, error summary links move focus | not tested | |
+| Screen reader (VoiceOver / NVDA): labels, errors and live messages announced | not tested | |
+| JavaScript disabled: full flow works; reveal/copy buttons hidden | not tested | |
+| Back/forward after submit: no stuck "Authorizing…" state | not tested | |
+
+## Local verification already done (not a substitute for the above)
+
+- `npm test`: 117 tests in local workerd with mock upstreams and one real workerd fetch through a local gzip fixture (offline).
+- That real-fetch test showed that local workerd hands gzip bodies through **undecoded**; the proxy now decodes gzip itself. Production behaviour is still item 5.
+- `wrangler dev` smoke test (v1): register → authorize → exchange → refresh → replay detection.

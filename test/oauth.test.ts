@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { stateStub } from '../src/state';
 import {
   ADMIN, CALLBACK, ORIGIN, UPSTREAM, UPSTREAM_FIELDS, authorizeDcr, call, connect, env, exchange, form, mockFetch,
-  refresh, registerClient, startAuthorize, submit,
+  pkce, refresh, registerClient, startAuthorize, submit,
 } from './helpers';
 
 afterEach(() => {
@@ -51,7 +51,7 @@ describe('dynamic client registration', () => {
     expect(pub.json['client_secret']).toBeUndefined();
     const conf = await registerClient('/mcp', { token_endpoint_auth_method: 'client_secret_post' });
     expect(conf.json['client_secret']).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(conf.json['client_secret_expires_at']).toBeGreaterThan(0);
+    expect(conf.json['client_secret_expires_at']).toBe(0);
     expect(await dumpState()).not.toContain(conf.json['client_secret']!);
   });
 
@@ -63,12 +63,61 @@ describe('dynamic client registration', () => {
     expect((await call('/register/mcp', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' })).status).toBe(400);
   });
 
-  it('enforces the registration cap and frees space when unused registrations expire', async () => {
-    const stub = env.OAUTH_STATE.get(env.OAUTH_STATE.idFromName('cap-test'));
-    const now = Math.floor(Date.now() / 1000);
-    for (let i = 0; i < 3; i++) expect(await stub.registerClient(`c${i}`, '{}', null, now + 10, now, 3)).toBe(true);
-    expect(await stub.registerClient('c3', '{}', null, now + 10, now, 3)).toBe(false);
-    expect(await stub.registerClient('c3', '{}', null, now + 100, now + 20, 3)).toBe(true);
+  it('never lets a secret expire on its own (client_secret_expires_at = 0)', async () => {
+    const conf = await registerClient('/mcp', { token_endpoint_auth_method: 'client_secret_basic' });
+    expect(conf.json['client_secret_expires_at']).toBe(0);
+  });
+});
+
+describe('registration admission (anonymous DCR pool)', () => {
+  const ids = (stub: DurableObjectStub<import('../src/state').OAuthState>) =>
+    runInDurableObject(stub, (_i, state) => state.storage.sql.exec<{ id: string; status: string }>('SELECT id, status FROM clients ORDER BY id').toArray());
+  const fresh = (name: string) => env.OAUTH_STATE.get(env.OAUTH_STATE.idFromName(name));
+  const limits = { maxPending: 4, perSource: 3 };
+
+  it('a source over its quota only pushes out its own oldest pending registration', async () => {
+    const stub = fresh('admission-source');
+    const t = Math.floor(Date.now() / 1000);
+    await stub.registerClient('b0', '{}', null, t + 100, t, 'B', limits);
+    for (let i = 0; i < 5; i++) await stub.registerClient(`a${i}`, '{}', null, t + 100, t + 1 + i, 'A', limits);
+    const left = (await ids(stub)).map((r) => r.id);
+    expect(left).toContain('b0');
+    expect(left.filter((id) => id.startsWith('a'))).toEqual(['a2', 'a3', 'a4']);
+  });
+
+  it('a full pool evicts from the busiest source and never touches approved registrations', async () => {
+    const stub = fresh('admission-global');
+    const t = Math.floor(Date.now() / 1000);
+    await stub.registerClient('ok', '{}', null, t + 100, t, 'A', limits);
+    expect(await stub.issueCode('tx1', t + 600, 'idx1', 'bind', 'g1', 'ok', 'payload', t + 120, t, true)).toBe(true); // admin approved
+    await stub.registerClient('a1', '{}', null, t + 100, t + 1, 'A', limits);
+    await stub.registerClient('a2', '{}', null, t + 100, t + 2, 'A', limits);
+    await stub.registerClient('b1', '{}', null, t + 100, t + 3, 'B', limits);
+    await stub.registerClient('c1', '{}', null, t + 100, t + 4, 'C', limits);
+    // Pool (4 pending) is full: the next registration evicts A's oldest pending one.
+    expect(await stub.registerClient('d1', '{}', null, t + 100, t + 5, 'D', limits)).toBe(1);
+    const rows = await ids(stub);
+    expect(rows.map((r) => r.id)).toEqual(['a2', 'b1', 'c1', 'd1', 'ok']);
+    expect(rows.find((r) => r.id === 'ok')!.status).toBe('approved');
+    // Many more sources cannot remove the approved registration either.
+    for (let i = 0; i < 20; i++) await stub.registerClient(`x${i}`, '{}', null, t + 100, t + 10 + i, `S${i}`, limits);
+    expect((await ids(stub)).map((r) => r.id)).toContain('ok');
+  });
+
+  it('recovers: expired pending registrations free their space, and a client can register again', async () => {
+    const stub = fresh('admission-expiry');
+    const t = Math.floor(Date.now() / 1000);
+    for (let i = 0; i < 4; i++) await stub.registerClient(`p${i}`, '{}', null, t + 10, t, `S${i}`, limits);
+    expect(await stub.registerClient('late', '{}', null, t + 100, t + 20, 'Z', limits)).toBe(0);
+    expect((await ids(stub)).map((r) => r.id)).toEqual(['late']);
+
+    const reg = await registerClient();
+    const id = reg.json['client_id']!;
+    vi.useFakeTimers({ now: Date.now() + 8 * 86400_000, toFake: ['Date'] });
+    expect((await startAuthorize(id)).res.status).toBe(400);
+    const again = await registerClient();
+    expect(again.res.status).toBe(201);
+    expect((await startAuthorize(again.json['client_id']!)).res.status).toBe(200);
   });
 });
 
@@ -214,21 +263,89 @@ describe('authorization request validation and consent protection', () => {
   it('rejects unsafe upstream input without echoing secrets', async () => {
     const id = (await registerClient()).json['client_id']!;
     const s = await startAuthorize(id);
-    const cases: Array<Record<string, string>> = [
-      { upstream_url: 'https://127.0.0.1/mcp' },
-      { upstream_url: 'http://upstream.example.net/mcp' },
-      { upstream_url: `${ORIGIN}/mcp` },
-      { upstream_url: UPSTREAM, h1_name: 'Host', h1_value: 'x' },
-      { upstream_url: UPSTREAM, bearer_token: 'a', basic_user: 'u', basic_pass: 'p' },
-      { upstream_url: UPSTREAM, cf_client_id: 'only-id' },
+    const cases: Array<[Record<string, string>, string]> = [
+      [{ upstream_url: 'https://127.0.0.1/mcp' }, 'upstream_url'],
+      [{ upstream_url: 'http://upstream.example.net/mcp' }, 'upstream_url'],
+      [{ upstream_url: `${ORIGIN}/mcp` }, 'upstream_url'],
+      [{ upstream_url: UPSTREAM, h1_name: 'Host', h1_value: 'sekrit-1' }, 'h1_name'],
+      [{ upstream_url: UPSTREAM, bearer_token: 'sekrit-2', basic_user: 'u', basic_pass: 'sekrit-3' }, ''],
+      [{ upstream_url: UPSTREAM, cf_client_id: 'sekrit-4' }, 'cf_client_secret'],
+      [{ upstream_url: UPSTREAM, auth_type: 'bearer' }, 'bearer_token'],
+      [{ upstream_url: UPSTREAM, auth_type: 'basic', basic_user: 'a:b', basic_pass: 'sekrit-5' }, 'basic_user'],
+      [{ upstream_url: UPSTREAM, auth_type: 'none', cf_access: '1', cf_client_id: 'sekrit-6' }, 'cf_client_secret'],
+      [{ upstream_url: UPSTREAM, auth_type: 'none', h3_name: 'x-a', h3_value: '' }, 'h3_name'],
     ];
-    for (const fields of cases) {
+    for (const [fields, field] of cases) {
       const r = await submit('/mcp', s, { action: 'authorize', admin_secret: ADMIN, ...fields });
       expect(r.status, JSON.stringify(fields)).toBe(400);
       const html = await r.text();
-      expect(html).toContain('認可');
-      expect(html).not.toContain('value="https://');
+      expect(html).toContain('Authorize MCP connection');
+      expect(html).toContain('role="alert"');
+      expect(html).not.toMatch(/sekrit-/);
+      if (field) expect(html, field).toMatch(new RegExp(`id="${field}"[^>]*aria-invalid="true"`));
     }
+  });
+
+  it('keeps safe values on retry but never secrets or URLs that may carry them', async () => {
+    const id = (await registerClient()).json['client_id']!;
+    const s = await startAuthorize(id);
+    const safe = await submit('/mcp', s, {
+      action: 'authorize', admin_secret: ADMIN, upstream_url: 'https://upstream.example.net/mcp', auth_type: 'basic', basic_user: 'user-1', basic_pass: '',
+      cf_access: '1', cf_client_id: 'cf-id-sekrit', h1_name: 'X-Api-Key', h1_value: 'sekrit-key',
+    });
+    const html = await safe.text();
+    expect(html).toContain('value="https://upstream.example.net/mcp"');
+    expect(html).toMatch(/id="auth_basic"[^>]*checked/);
+    expect(html).toMatch(/id="cf_access"[^>]*checked/);
+    expect(html).toContain('value="X-Api-Key"');
+    expect(html).not.toContain('user-1');
+    expect(html).not.toMatch(/sekrit/);
+    expect(html).toContain('secret values were cleared');
+
+    const risky = await submit('/mcp', s, { action: 'authorize', admin_secret: ADMIN, upstream_url: 'https://upstream.example.net/mcp?key=sekrit', auth_type: 'bearer' });
+    const html2 = await risky.text();
+    expect(html2).not.toContain('sekrit');
+    expect(html2).toContain('contains a query string');
+    const pathToken = await submit('/mcp', s, { action: 'authorize', admin_secret: ADMIN, upstream_url: 'https://upstream.example.net/s/AbCdEf0123456789XyZ0aa/mcp', auth_type: 'bearer' });
+    expect(await pathToken.text()).not.toContain('AbCdEf0123456789XyZ0aa');
+  });
+
+  it('renders an accessible, script-light page and escapes client-controlled text', async () => {
+    const id = (await registerClient('/mcp', { client_name: '<img src=x onerror=alert(1)>"' })).json['client_id']!;
+    const s = await startAuthorize(id);
+    const html = s.html;
+    expect(html).toContain('&#60;img src=x onerror=alert(1)&#62;&#34;');
+    expect(html).not.toContain('<img');
+    expect(html).toContain('name="viewport"');
+    expect(html).toContain('<html lang="en">');
+    // Every visible input has a label; reveal buttons start hidden (no-JS users never see dead controls).
+    for (const m of html.matchAll(/<input id="([^"]+)"/g)) expect(html, m[1]).toContain(`for="${m[1]}"`);
+    expect(html).toMatch(/data-reveal="bearer_token"[^>]*hidden/);
+    const csp = s.res.headers.get('content-security-policy')!;
+    expect(csp).toMatch(/script-src 'nonce-[A-Za-z0-9_-]+'/);
+    expect(csp).toContain("default-src 'none'");
+    expect(html).not.toMatch(/<script[^>]*\ssrc=/);
+    expect(html).not.toMatch(/<[^>]+\son[a-z]+=/i); // no inline event handlers
+  });
+
+  it('localises the page (Accept-Language, explicit switch) without changing protocol errors', async () => {
+    const id = (await registerClient()).json['client_id']!;
+    const { challenge } = await pkce();
+    const q = new URLSearchParams({ response_type: 'code', client_id: id, redirect_uri: CALLBACK, code_challenge: challenge, code_challenge_method: 'S256' });
+    const ja = await call(`/authorize/mcp?${q}`, { headers: { 'accept-language': 'ja-JP,ja;q=0.9,en;q=0.8' } });
+    const html = await ja.text();
+    expect(html).toContain('<html lang="ja">');
+    expect(html).toContain('MCP 接続の認可');
+    const cookie = (ja.headers.get('set-cookie') ?? '').split(';')[0]!;
+    const tx = /name="tx" value="([^"]+)"/.exec(html)![1]!;
+    const en = await submit('/mcp', { tx, cookie }, { action: 'lang', lang: 'en' });
+    expect(en.status).toBe(200);
+    expect(await en.text()).toContain('<html lang="en">');
+    const fr = await call(`/authorize/mcp?${q}`, { headers: { 'accept-language': 'fr-FR' } });
+    expect(await fr.text()).toContain('<html lang="en">');
+    // Machine-readable errors keep their standard identifiers in every language.
+    const bad = await call(`/authorize/mcp?${q}&scope=admin`, { headers: { 'accept-language': 'ja' } });
+    expect(new URL(bad.headers.get('location')!).searchParams.get('error')).toBe('invalid_scope');
   });
 
   it('handles worst-case request sizes (8 long redirect URIs, 1 KiB state)', async () => {
@@ -265,7 +382,7 @@ describe('Client ID Metadata Documents', () => {
     const m = serve(doc);
     const s = await startAuthorize(CIMD, '/mcp/t3');
     expect(s.res.status).toBe(200);
-    expect(s.html).toContain('未検証');
+    expect(s.html).toContain('Not checked yet');
     expect(s.html).not.toContain('upstream_url');
     expect(s.res.headers.get('content-security-policy')).toContain("form-action 'self';");
     expect(m.seen.length).toBe(0);
@@ -277,7 +394,7 @@ describe('Client ID Metadata Documents', () => {
     const verified = await submit('/mcp/t3', s, { action: 'verify', admin_secret: ADMIN });
     expect(verified.status).toBe(200);
     const html = await verified.text();
-    expect(html).toContain('検証済み');
+    expect(html).toContain('Metadata checked');
     expect(html).toContain('upstream_url');
     expect(html).not.toContain('admin_secret');
     expect(m.seen.length).toBe(1);

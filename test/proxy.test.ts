@@ -12,7 +12,7 @@ const jsonRes = (body: unknown, init: ResponseInit = {}) =>
 async function mintAccess(over: Record<string, unknown> = {}) {
   const now = Math.floor(Date.now() / 1000);
   return seal(await purposeKey(loadConfig(env)!.tokenKey, 'access'), 'access', {
-    iss: ORIGIN, aud: `${ORIGIN}/mcp`, sub: 'admin', cid: 'c', gid: 'g', jti: randomToken(16), scp: ['mcp:access'], iat: now, exp: now + 900,
+    iss: ORIGIN, aud: `${ORIGIN}/mcp`, sub: 'admin', cid: 'c', gid: randomToken(16), jti: randomToken(16), scp: ['mcp:access'], iat: now, exp: now + 900,
     up: { url: `https://${UP_HOST}/mcp`, headers: [{ name: 'authorization', value: 'Bearer up' }] }, ...over,
   });
 }
@@ -46,7 +46,7 @@ describe('MCP proxy', () => {
     expect(Object.fromEntries(up.headers)).toEqual({
       accept: 'application/json, text/event-stream', 'content-type': 'application/json', authorization: 'Bearer upstream-secret-token', 'x-api-key': 'upstream-api-key',
       'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': 'search', 'mcp-param-region': 'jp', 'mcp-session-id': 'old', 'last-event-id': '7',
-      'user-agent': 'mcp-auth-proxy/1.0',
+      'user-agent': 'mcp-auth-proxy/1.0', 'accept-encoding': 'identity',
     });
     expect(up.body).toBe('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
   });
@@ -181,5 +181,92 @@ describe('MCP proxy', () => {
     expect((await mcp(token, { method: 'PUT' })).status).toBe(405);
     expect((await mcp(token, { headers: { 'content-length': String(17 * 1024 * 1024) } })).status).toBe(413);
     expect(m.seen.length).toBe(0);
+  });
+});
+
+describe('upstream caching (#1)', () => {
+  it('asks the runtime not to cache any upstream or metadata fetch, and the option is supported here', async () => {
+    // Throws a TypeError on runtimes/compat dates without the cache option.
+    expect(new Request('https://upstream.example.net/', { cache: 'no-store' }).cache).toBe('no-store');
+    const m = mockFetch({ [UP_HOST]: () => jsonRes({}) });
+    await mcp(await mintAccess());
+    await mcp(await mintAccess(), { method: 'GET', body: null });
+    await mcp(await mintAccess(), { method: 'DELETE', body: null });
+    expect(m.seen.map((s) => s.cache)).toEqual(['no-store', 'no-store', 'no-store']);
+  });
+
+  it('keeps credentials of two grants for the same upstream URL apart', async () => {
+    const a = await connect('/mcp', { upstream_url: `https://${UP_HOST}/mcp`, h1_name: 'x-api-key', h1_value: 'key-a' });
+    const b = await connect('/mcp', { upstream_url: `https://${UP_HOST}/mcp`, h1_name: 'x-api-key', h1_value: 'key-b' });
+    const m = mockFetch({ [UP_HOST]: () => jsonRes({}) });
+    await mcp(a.access);
+    await mcp(b.access);
+    await mcp(a.access);
+    expect(m.seen.map((s) => s.headers.get('x-api-key'))).toEqual(['key-a', 'key-b', 'key-a']);
+  });
+});
+
+describe('stream lifecycle (#6)', () => {
+  const never = (onAbort: () => void) => (req: Request) => {
+    req.signal.addEventListener('abort', onAbort);
+    return new Response(new ReadableStream<Uint8Array>({ start(ctl) { ctl.enqueue(new TextEncoder().encode(': open\n\n')); } }), {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  };
+
+  it('aborts the upstream request when the client cancels the stream', async () => {
+    let aborted = false;
+    mockFetch({ [UP_HOST]: never(() => (aborted = true)) });
+    const res = await mcp(await mintAccess(), { method: 'GET', body: null });
+    const reader = res.body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(aborted).toBe(true);
+  });
+
+  it('clears the expiry timer once a response completes', async () => {
+    const m = mockFetch({ [UP_HOST]: () => jsonRes({ ok: true }) });
+    const res = await mcp(await mintAccess({ exp: Math.floor(Date.now() / 1000) + 1 }));
+    expect(await res.json()).toEqual({ ok: true });
+    await new Promise((r) => setTimeout(r, 2100));
+    expect(m.seen[0]!.signal.aborted).toBe(false);
+  }, 10_000);
+
+  it('respects token expiry while waiting for response headers', async () => {
+    mockFetch({ [UP_HOST]: (req) => new Promise<Response>((_res, rej) => req.signal.addEventListener('abort', () => rej(new Error('aborted')))) });
+    const started = Date.now();
+    const res = await mcp(await mintAccess({ exp: Math.floor(Date.now() / 1000) + 2 }));
+    expect(res.status).toBe(401);
+    expect(res.headers.get('www-authenticate')).toContain('error="invalid_token"');
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 10_000);
+
+  it('drops bodies for null-body statuses and never forwards content-encoding or content-length', async () => {
+    mockFetch({
+      [UP_HOST]: (r) => r.method === 'DELETE'
+        ? new Response(null, { status: 205 })
+        : new Response('{"ok":true}', { headers: { 'content-type': 'application/json', 'content-encoding': 'gzip', 'content-length': '11' } }),
+    });
+    const token = await mintAccess();
+    expect((await mcp(token, { method: 'DELETE', body: null })).status).toBe(205);
+    const res = await mcp(token);
+    expect(res.headers.get('content-encoding')).toBeNull();
+    expect(await res.text()).toBe('{"ok":true}');
+  });
+
+  it('refuses an encoded body it cannot decode instead of relaying garbage', async () => {
+    mockFetch({ [UP_HOST]: () => new Response(new Uint8Array([0x0b, 0x02, 0x80, 0x7b, 0x7d, 0x03]), { headers: { 'content-type': 'application/json', 'content-encoding': 'br' } }) });
+    const res = await mcp(await mintAccess());
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as Record<string, string>)['error']).toBe('upstream_bad_response');
+  });
+
+  it('decodes a real gzip response from the network stack (workerd fetch, not a mock)', async () => {
+    const token = await mintAccess({ up: { url: 'https://gzip.upstream-fixture.net/mcp', headers: [] } });
+    const res = await mcp(token);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-encoding')).toBeNull();
+    expect(await res.json()).toEqual({ jsonrpc: '2.0', id: 1, result: { compressed: true } });
   });
 });

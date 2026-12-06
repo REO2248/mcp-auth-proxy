@@ -153,7 +153,7 @@ describe('client metadata', () => {
 
 describe('configuration fails closed', () => {
   const key = 'dGVzdC1vbmx5LWtleS1ub3QtZm9yLXByb2R1Y3Rpb24';
-  const admin = 'test-admin-secret-0123456789abcdefghijkl';
+  const admin = 'test-admin-secret-0123456789abcdefghijklmnopqrstuv';
   const ns = {} as DurableObjectNamespace<never>;
   it.each([
     [{}],

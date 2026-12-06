@@ -14,10 +14,10 @@ This project is experimental: it has not been verified against real clients or a
 
 ## Security model (summary)
 
-See README "セキュリティモデルと制約" and SPEC.md §7–§13. In short:
+See README "Security model and limitations" ([日本語](README.ja.md)) and SPEC.md §7–§13. In short:
 
 - Self-hosted, trusted operator only; not a public multi-tenant service.
 - Upstream credentials live only inside encrypted tokens held by the client. Whoever holds `TOKEN_KEY` can decrypt every token; there is no forward secrecy.
 - Access tokens (15 min) cannot be revoked individually; revocation stops refresh. Emergency response: revoke the upstream credential, or rotate `TOKEN_KEY` (everyone re-authorizes).
-- Egress is limited to public DNS names over https:443 without redirects; DNS rebinding is not prevented by name checks and relies on Cloudflare's network boundary.
+- Egress is limited to public DNS names over https:443 without redirects; DNS rebinding is not prevented by name checks, and whether Cloudflare's network boundary blocks private addresses is unverified. Deployments should set `UPSTREAM_HOST_ALLOWLIST`.
 - Short-lived encrypted authorization-code payloads may persist in Durable Object point-in-time recovery after deletion; decrypting them needs both `TOKEN_KEY` and the code.
