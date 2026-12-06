@@ -109,8 +109,8 @@ export interface Tx {
 export function txClaims(o: O | null, e: Omit<Expect, 'aud'>): Tx | null {
   if (!o || o['iss'] !== e.iss || !/^(access|none|secret:[0-9a-f]{64})$/.test(String(o['mode'])) || !timesOk(o, e.now, TTL.tx)) return null;
   if (!text(o['cid']) || !text(o['ru']) || !S256.test(String(o['cc'])) || !ID16.test(String(o['tid'])) || !ID32.test(String(o['csrf']))) return null;
-  // An empty state is a value too (RFC 6749 §4.1.2 echoes it exactly); only its size is bounded.
-  if (o['st'] !== null && !(typeof o['st'] === 'string' && /^[\x20-\x7e]{0,1024}$/.test(o['st']))) return null;
+  // state is opaque and echoed exactly (RFC 6749 §4.1.2), empty included; its size is bounded by LIMITS.tx.
+  if (o['st'] !== null && typeof o['st'] !== 'string') return null;
   if (o['sub'] !== null && !text(o['sub'], 512)) return null;
   const c = o['client'];
   if (c !== null && (typeof c !== 'object' || !Array.isArray((c as O)['redirectUris']) || !METHODS.has((c as O)['authMethod']))) return null;

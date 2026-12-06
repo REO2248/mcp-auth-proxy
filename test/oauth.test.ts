@@ -160,7 +160,7 @@ describe('authorization code flow (DCR)', () => {
     const id = reg.json['client_id']!;
     const other = (await registerClient()).json['client_id']!;
     const a = await authorizeDcr(id);
-    const bad = await exchange('/mcp', id, a.code, `${a.s.verifier.slice(0, -1)}A`);
+    const bad = await exchange('/mcp', id, a.code, `${a.s.verifier.slice(0, -1)}${a.s.verifier.endsWith('A') ? 'B' : 'A'}`);
     expect(bad.json['error']).toBe('invalid_grant');
     expect((await exchange('/mcp', id, a.code, a.s.verifier, { redirect_uri: 'https://client.example.com/other' })).json['error']).toBe('invalid_grant');
     expect((await exchange('/mcp', other, a.code, a.s.verifier)).json['error']).toBe('invalid_grant');

@@ -29,9 +29,16 @@ describe('size limits hold for the largest values each earlier stage accepts (#2
   it('upstream fixture is at its maximum', () => expect(JSON.stringify(up).length).toBe(LIMITS.upstreamJson));
 
   it('transaction, code and tokens fit the limits they are later checked against', async () => {
-    const client = { id: cid, kind: 'cimd', issuer: null, redirectUris: [ru], authMethod: 'none', refresh: true, name: '\u0001'.repeat(100) };
+    // Transaction from a 16 KB authorization URL (#26): maximal client_id and redirect_uri (each stored
+    // twice once the CIMD client is verified) and a state of raw `\` (doubles in JSON) filling the rest.
+    const ruPlain = `https://client.example.com/${'a'.repeat(2048 - 27)}`;
+    const cc = randomToken(32);
+    const prefix = `${origin}/authorize${rp}?response_type=code&client_id=${encodeURIComponent(cid)}&redirect_uri=${encodeURIComponent(ruPlain)}` +
+      `&code_challenge=${cc}&code_challenge_method=S256&state=`;
+    const st = '\\'.repeat(LIMITS.url - prefix.length);
+    const client = { id: cid, kind: 'cimd', issuer: null, redirectUris: [ruPlain], authMethod: 'none', refresh: true, name: '\u0001'.repeat(100) };
     const tx = await seal(key, 'tx', {
-      iss, mode: `secret:${'0'.repeat(64)}`, cid, ru, cc: randomToken(32), st: '"'.repeat(1024), tid: randomToken(16), csrf: randomToken(32), iat: t, exp: t + 600, client, sub,
+      iss, mode: `secret:${'0'.repeat(64)}`, cid, ru: ruPlain, cc, st, tid: randomToken(16), csrf: randomToken(32), iat: t, exp: t + 600, client, sub,
     });
     expect(tx.length).toBeLessThanOrEqual(LIMITS.tx);
     const code = await seal(key, 'code', { iss, aud, cid, am: 'none', kind: 'cimd', rf: true, ru, cc: randomToken(32), sub, gid: randomToken(16), up, iat: t, exp: t + 60 });
@@ -92,14 +99,12 @@ describe('state (#23)', () => {
     expect(loc.searchParams.get('code')).toBeTruthy();
   });
 
-  it('refuses a state that is not printable ASCII (RFC 6749 VSCHAR)', async () => {
+  it('accepts any state that can be echoed exactly (superseded the 1024-character VSCHAR cap, #26)', async () => {
     const id = (await registerClient()).json['client_id']!;
     const { challenge } = await pkce();
     for (const state of ['é', 'a\nb', 'x'.repeat(1025)]) {
       const q = new URLSearchParams({ response_type: 'code', client_id: id, redirect_uri: CALLBACK, code_challenge: challenge, code_challenge_method: 'S256', state });
-      const res = await call(`/authorize/mcp?${q}`);
-      expect(res.status).toBe(303);
-      expect(new URL(res.headers.get('location')!).searchParams.get('error')).toBe('invalid_request');
+      expect((await call(`/authorize/mcp?${q}`)).status).toBe(200);
     }
   });
 });

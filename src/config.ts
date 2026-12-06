@@ -22,14 +22,20 @@ export const TTL = {
 } as const;
 
 export const LIMITS = {
-  // Every limit below is sized from the largest value an earlier stage accepts (test/limits.test.ts),
-  // so nothing this proxy issues is later refused by the proxy itself.
+  // Every limit below is sized from the largest value an earlier stage accepts (test/review.test.ts,
+  // test/compat.test.ts), so nothing this proxy issues is later refused by the proxy itself.
+  // Cloudflare Workers accept URLs up to 16 KB; the authorization request's values (state, client_id,
+  // redirect_uri) all come from that URL. Not enforced here: the platform does, and the sealed
+  // transaction is measured before it is issued.
+  url: 16 * 1024,
   // Token/revoke forms: a refresh token (≤ token) plus a CIMD client_id percent-encoded (≤ 3 × 2048).
   controlBody: 32 * 1024,
   // The consent form carries the encrypted transaction (≤ tx), upstream fields and an ADMIN_SECRET
   // of any length the platform allows (5 KiB per secret, up to 3× that when percent-encoded).
-  consentBody: 96 * 1024,
-  tx: 32 * 1024,
+  consentBody: 128 * 1024,
+  // Sealed transaction from a 16 KB authorization URL: JSON at most doubles each URL byte (a raw `\`
+  // or `%01` → `\u0001`), plus the verified client's copy of client_id / redirect_uri, then JWE's 4/3.
+  tx: 80 * 1024,
   mcpBody: 16 * 1024 * 1024,
   token: 16 * 1024,
   // Sealed code payload (stored, never sent): a token's fields plus the redirect URI.
@@ -40,10 +46,14 @@ export const LIMITS = {
 } as const;
 
 /**
- * Refresh tokens of confidential clients are rotated too unless a target client is shown to need
- * otherwise (RFC 9700 §4.14.2 only requires rotation or sender-constraining for public clients).
+ * Refresh tokens of confidential clients are not rotated: the same token comes back and its idle
+ * expiry slides. Google's MCP OAuth guide requires this ("avoid rotating the Refresh Token … return
+ * the exact same Refresh Token"); a lost response or parallel refresh would otherwise trip replay
+ * detection and unlink the connection. RFC 9700 §4.14.2 / OAuth 2.1 §4.3.1 require rotation (or
+ * sender-constraining) only for public clients, which always rotate. A confidential client's token
+ * is useless without its client secret, and is still bound to it and to the grant's 90-day cap.
  */
-export const ROTATE_CONFIDENTIAL_REFRESH = true;
+export const ROTATE_CONFIDENTIAL_REFRESH = false;
 
 export interface Config {
   tokenKey: Uint8Array;

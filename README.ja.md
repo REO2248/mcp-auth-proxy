@@ -12,7 +12,7 @@
 > **実験的なソフトウェアです。** 実装は完了しており、ローカルの Workers runtime（workerd）と模擬上流での自動テストで確認しています。**実際の MCP クライアントや Cloudflare 本番環境での検証はしておらず、第三者のセキュリティ監査も受けていません。** 安全性や互換性が確認済みだとは受け取らないでください。
 >
 > 未確認の事項（チェックリスト: [docs/verification.md](docs/verification.md)、Issue #9・#14 で管理）:
-> - ChatGPT / Gemini App / Claude Web からの接続・refresh・再認可（特に Gemini と refresh rotation の相性）
+> - ChatGPT / Gemini App / Claude Web からの接続・refresh・再認可。ChatGPT は 1.2.1 で接続できたと利用者から報告あり（こちらでは未確認）。Gemini App は 1.2.1 では `state` の 1024 文字上限のため開始できなかった（Issue #26。ローカルで再現し 1.3.0 で修正、実アプリでの再試験待ち）。Claude Web は未確認。
 > - **デプロイ**:
 >   - Deploy ボタン（`ADMIN_SECRET` 欄を空のまま進めるか、最初のビルドで `TOKEN_KEY` が設計どおり作られるか）
 >   - 実アカウントでの `npm run deploy`
@@ -170,13 +170,20 @@ Workers Free は 1 日 10 万リクエスト、1 リクエストあたり CPU 10
 
 ### クライアント別のメモ
 
-公式資料に基づく内容です（2026 年 12 月時点）。**実機では確認していません。**
+各社の公式資料に基づく内容です（2026 年 12 月時点）。各項目に対するプロキシの動作はローカルのテストで確認していますが、**実際のクライアントでの動作は未確認です**（利用者の報告がある場合はそう書いています）。
 
-| クライアント | 登録方式 | callback | 備考 |
+| クライアント | 登録方式 | callback | 資料の要求とプロキシの動作 |
 |---|---|---|---|
-| ChatGPT | CIMD を優先（`https://chatgpt.com/oauth/client.json`）、DCR にも対応 | `https://chatgpt.com/connector_platform_oauth_redirect` | API キーを直接設定できないので本プロキシが必要。文書が示す `none` 方式で token endpoint を使う |
-| Gemini App | DCR（`registration_endpoint` が必須）、または手動でのクライアント情報入力 | `https://oauth-redirect.googleusercontent.com/r/...` | Google の開発者資料は refresh token を rotation しない運用に触れている。本プロキシの rotation との相性は未確認（SPEC §8） |
-| Claude Web | CIMD / DCR / 独自クライアント | `https://claude.ai/api/mcp/auth_callback` | API キーやカスタムヘッダーを直接設定できる場合は、本プロキシなしでも接続できる |
+| ChatGPT | CIMD を優先（`https://chatgpt.com/oauth/client.json`）、DCR にも対応 | `https://chatgpt.com/connector_platform_oauth_redirect` | PKCE S256、両方の要求での `resource`、RFC 9207 の `iss`。文書は `none` と `private_key_jwt` を挙げており、プロキシは `none` を使う。1.2.1 で接続できたと利用者から報告あり |
+| Gemini App | DCR（`registration_endpoint` が必須） | `https://oauth-redirect.googleusercontent.com/r/...` | metadata を `<issuer>/.well-known/oauth-authorization-server`（issuer のパスの末尾に付ける形）で探し、404 なら他のパスを試さない。1.3.0 から提供。refresh token は rotation **しない**ことが求められる。1.3.0 から confidential client（Gemini の DCR の既定は `client_secret_basic`）には同じ refresh token を返す。`state` は長さに関係なくそのまま返す（Issue #26） |
+| Claude Web | metadata が `none` を挙げていれば CIMD、それ以外は public client として DCR。独自クライアントも可 | `https://claude.ai/api/mcp/auth_callback` | PKCE S256。`WWW-Authenticate` の scope を要求し、metadata にあれば `offline_access` を加える（受け付ける）。public client の refresh token は rotation。未確認。API キーやカスタムヘッダーを直接設定できる場合は、本プロキシなしでも接続できる |
+
+### 互換性に関わる OAuth の扱い
+
+- **`state`** は不透明な値として扱い、長さや文字に関係なく、デコードした値をそのまま返します（空の値も含む）。成功・キャンセル・クライアントに返すすべてのエラーで同じです。上限はプラットフォームのものだけです。Cloudflare は 16 KB までの URL を受け付け、その範囲に収まる認可要求はすべて処理します。そのまま返せない `state`（2 回送られた、UTF-8 として不正）や大きすぎる要求は、プロキシの画面に長さと理由だけを表示します。`state` のない callback をクライアントに送ることはありません。
+- **Discovery**: 認可サーバーの metadata は RFC 8414 の位置（`/.well-known/oauth-authorization-server/oauth/mcp/<label>`）に加え、同じ `issuer` のまま `/oauth/mcp/<label>/.well-known/oauth-authorization-server` でも返します（末尾に付ける方式のクライアント、Gemini 向け）。本プロキシは OpenID Provider ではないので、OpenID Connect の discovery は提供しません。
+- **パラメーター**: 未知のパラメーターは繰り返されても無視します。値が空のパラメーターは送られなかったものとして扱います。プロキシが読むパラメーターの繰り返しは `invalid_request`、`resource` の繰り返しは `invalid_target`（issuer ごとに resource は一つ）です。
+- **Client ID Metadata Document**（draft 03）: 文書が認証方式を何も宣言していないときだけ `none` とみなします。プロキシが対応していない方式だけを宣言した文書（例: `private_key_jwt` のみ）は拒否し、public client として扱うことはしません。`client_id` は文字列として完全一致で比べるので、`https://host:443/c` と `https://host/c` は別のクライアントです。
 
 ### 認可画面が示すこと・示さないこと
 
@@ -231,9 +238,9 @@ Workers Rate Limiting binding が使える場合は、`wrangler.jsonc` に次を
 ## セキュリティモデルと制約
 
 - **確認済みの範囲**: オフラインの自動テストだけです。
-  - ローカル workerd と模擬上流で 149 件: OAuth フロー、認証モード、リプレイの扱い、トークンの形式とサイズ上限、egress の名前検査、redirect、キャッシュのオプション、ストリーミング、圧縮、画面のエスケープ。
+  - ローカル workerd と模擬上流で 163 件: OAuth フロー、認証モード、リプレイの扱い、トークンの形式とサイズ上限、egress の名前検査、redirect、キャッシュのオプション、ストリーミング、圧縮、画面のエスケープ。
   - 模擬 wrangler に対するデプロイスクリプトと `wrangler.jsonc` のテストが 14 件。
-  - 実ブラウザ（Chromium、Firefox、WebKit、モバイル版 Chromium のプロファイル）で、ビルドした Worker をローカル workerd の HTTPS で動かして認可画面を確認: パスワードあり・なし・（模擬の）Access、DCR と CIMD、すべての認証方式、入力エラー、言語切り替え、戻るボタン、キャンセル、JavaScript 無効、別サイトや sandbox からの送信、トークン交換・MCP 呼び出し・refresh・revoke までの一連の流れ。
+  - 実ブラウザ（Chromium、Firefox、WebKit、モバイル版 Chromium のプロファイル）で、ビルドした Worker をローカル workerd の HTTPS で動かして認可画面を確認: パスワードあり・なし・（模擬の）Access、DCR と CIMD、すべての認証方式、入力エラー、言語切り替え、戻るボタン、キャンセル、JavaScript 無効、別サイトや sandbox からの送信、トークン交換・MCP 呼び出し・refresh・revoke までの一連の流れ。Gemini と同じ形の流れ（ラベル付き URL での動的登録、1025 文字から 16 KiB の URL いっぱいまでの `state`）と、MCP 公式 TypeScript SDK のクライアントも含む。
   - 本番 Cloudflare、実際の Cloudflare Access、実際のクライアントでは何も確認していません。
 - **管理用パスワードなし**: Worker に届く人なら誰でも接続を作り、Worker 経由で通信できます（[デプロイ](#1-管理用パスワードを決める任意)を参照）。
   - 既存の接続は守られます。資格情報は、各クライアントが持つトークンの中にしかありません。
@@ -243,7 +250,7 @@ Workers Rate Limiting binding が使える場合は、`wrangler.jsonc` に次を
 - **トークンの中身**: アクセストークンと refresh token には、上流 URL とヘッダーが暗号化されて入っています。盗まれると期限まではプロキシ経由で上流を使われます。`TOKEN_KEY` を持つ人はどのトークンも復号できます。前方秘匿性はありません。
 - **AI が上流の権限を使う**: クライアントの AI は、入力した資格情報の権限で上流を操作できます。最小権限の資格情報を使ってください。
 - **失効までの遅延**: アクセストークン（15 分）はステートレスで個別に失効できず、revoke で止まるのは refresh だけです。ストリームもアクセストークンの期限で終わります。緊急時は上流側で資格情報を失効させる（最も確実）か、`TOKEN_KEY` を交換してください。
-- **Refresh**: public client は refresh のたびに rotation し、古い refresh token が提示されると family 全体を失効させます。同時実行や再試行で再認可が必要になることがあります（安全側の動作）。
+- **Refresh**: public client は refresh のたびに rotation し、古い refresh token が提示されると family 全体を失効させます。同時実行や再試行で再認可が必要になることがあります（安全側の動作）。confidential client（client secret あり）には、Google の要求に合わせて同じ refresh token を返し、30 日の idle 期限を延長します。client secret がなければ使えず、grant は 90 日で終わります。
 - **code の再利用**: 再利用された認可コードで grant を失効させるのは、元の issuer・クライアント・redirect URI・PKCE verifier がそろった提示だけです。それ以外は副作用なしで拒否します。
 - **クライアントのメタデータ**: CIMD の内容は認可時に一度だけ確認して grant に固定します。文書を変更・撤回しても既存の grant は失効しません。
 - **保存データの残留**: 期限切れの行はすぐに無視され、code と transaction は期限の直後、登録と grant は 1 時間以内に alarm で削除されます（正確な時刻ではありません）。削除した行も Durable Object の point-in-time recovery に最大 30 日残り得ます。そこにある code の暗号文の復号には `TOKEN_KEY` と code の両方が必要です。
@@ -262,6 +269,8 @@ Workers Rate Limiting binding が使える場合は、`wrangler.jsonc` に次を
 | `npm run deploy` が「Could not tell whether TOKEN_KEY already exists」で止まる | 正しいアカウント（`npx wrangler whoami`）に、Workers の編集権限でログインする。または `TOKEN_KEY` を手動で設定し、wrangler で直接デプロイする |
 | `npm run deploy` が「TOKEN_KEY is missing on this Worker」で止まる | 鍵が削除されている。[TOKEN_KEY の復旧](#token_key-の作られ方)に従う |
 | 認可画面に「別のサイトからの送信は受け付けません」と出る | 1.2.0 以前はすべてのブラウザで拒否する不具合がありました（Issue #18）。更新してください。それ以外では、別のサイトや埋め込み・sandbox のページからフォームが送られています。クライアントのリンクを通常のタブで開いてください |
+| Gemini が `state must be at most 1024 printable ASCII characters` 付きでアプリに戻り、「The parameter "state" must be set」と表示される | 1.2.1 の不具合です（Issue #26）。更新してください |
+| 認可画面に、アプリの `state` をそのまま返せない、または要求が大きすぎると出る | 表示は長さと理由だけで、アプリには何も返していません。もう一度試し、繰り返す場合はアプリの開発元に報告してください（こちらに報告する場合も、長さと理由だけにして値は書かないでください） |
 | 認可画面に「プロキシの設定が変わりました」と出る | ページを開いている間に `ADMIN_SECRET` か `AUTH_MODE` が変わった。クライアントから接続をやり直す |
 | 「登録されていないか、登録の期限が切れています」 | 未使用の登録は 7 日で削除される（新しい匿名登録に押し出されることもある）。または別のラベルで登録した。コネクタを削除して追加し直す |
 | `/token` で `invalid_client`「unknown or expired client; register again」 | 同上。クライアントが登録し直す必要がある |
@@ -278,10 +287,12 @@ Workers Rate Limiting binding が使える場合は、`wrangler.jsonc` に次を
 npm ci
 npm run typecheck   # tsc（strict）
 npm run lint        # tsc に追加の検査（未使用コード、暗黙の return など）。独立した linter は使っていない
-npm test            # workerd 上の Vitest（149 件）と scripts/deploy.mjs・wrangler.jsonc の node --test（14 件）。オフライン
+npm test            # workerd 上の Vitest（163 件）と scripts/deploy.mjs・wrangler.jsonc の node --test（14 件）。オフライン
 npm run build       # wrangler deploy --dry-run
 npx playwright install chromium firefox webkit   # 初回のみ
-npm run test:e2e    # ビルドしてから、ローカル workerd の Worker に実ブラウザでアクセス（e2e/）。オフライン
+npm run test:e2e    # ビルドしてから、ローカル workerd の Worker に実ブラウザでアクセス（e2e/）。オフライン。
+                    # MCP 公式 TypeScript SDK のクライアント（開発用依存のみ）による discovery・登録・
+                    # トークン交換・ツール呼び出し・refresh も含む
 ```
 
 ローカルで動かすには、`.dev.vars.example` を `.dev.vars` にコピーし、`ADMIN_SECRET` を設定（空でも可）して、ファイル内の説明どおり `TOKEN_KEY` の行を追加してから、`npx wrangler dev --local-protocol https` を実行します（http では 421）。ローカルの workerd では `global_fetch_strictly_public` は効果がありません。

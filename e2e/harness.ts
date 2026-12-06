@@ -37,8 +37,13 @@ export async function startProxy(bindings: Record<string, string> = { ADMIN_SECR
       if (url.hostname === 'upstream.example.net') {
         const body = await request.text();
         received.push({ url: request.url, method: request.method, headers: Object.fromEntries(request.headers), body });
-        const msg = body ? (JSON.parse(body) as { id?: number; method?: string }) : {};
-        const result = msg.method === 'tools/list' ? { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] } : { content: [{ type: 'text', text: 'ok' }] };
+        // Like a Streamable HTTP server without a GET stream or sessions to delete.
+        if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { 'content-type': 'text/plain' } });
+        const msg = body ? (JSON.parse(body) as { id?: number; method?: string; params?: { protocolVersion?: string } }) : {};
+        if (msg.id === undefined) return new Response(null, { status: 202 }); // notification
+        const result = msg.method === 'initialize'
+          ? { protocolVersion: msg.params?.protocolVersion ?? '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'fake-upstream', version: '1.0.0' } }
+          : msg.method === 'tools/list' ? { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] } : { content: [{ type: 'text', text: 'ok' }] };
         const payload = JSON.stringify({ jsonrpc: '2.0', id: msg.id ?? null, result });
         if (url.pathname === '/gzip') return new Response(gzipSync(payload), { headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' } });
         return new Response(payload, { headers: { 'content-type': 'application/json', 'mcp-session-id': 'sess-1' } });

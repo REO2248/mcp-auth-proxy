@@ -253,7 +253,9 @@ export async function handleMcp(request: Request, cfg: Config, origin: string, r
   }
   const ct = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
   const nullBody = status === 204 || status === 205 || status === 304;
-  const bodyless = nullBody || status === 202 || method === 'DELETE';
+  // An HTTP error with a non-MCP body (e.g. `405` text/plain for GET, which Streamable HTTP servers
+  // SHOULD send when they offer no stream) keeps its status for the client and loses only the body.
+  const bodyless = nullBody || status === 202 || method === 'DELETE' || (status >= 400 && !ALLOWED_CT.test(ct));
   if (!bodyless && !ALLOWED_CT.test(ct)) {
     await drop();
     return proxyError(502, 'upstream_bad_response', 'the upstream answered with a non-MCP content type', { upstream_status: status });

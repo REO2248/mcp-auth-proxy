@@ -10,7 +10,9 @@ These checks need real clients, a real Cloudflare account or controlled DNS, so 
 
 ## Current status
 
-All items below: **not tested** (as of 2026-12-06, v1.2.1). Local verification done instead is listed at the end.
+All items below: **not tested** by us (as of 2026-12-07, v1.3.0). Local verification done instead is listed at the end.
+
+User reports (not our tests): ChatGPT connected with 1.2.1. Gemini App with 1.2.1 was sent back before the authorization page with `state must be at most 1024 printable ASCII characters` and no `state` (issue #26; reproduced locally, fixed in 1.3.0, real retest pending). Claude Web: no report.
 
 ## 0. Preparation
 
@@ -53,16 +55,18 @@ All items below: **not tested** (as of 2026-12-06, v1.2.1). Local verification d
 | Callback accepted with RFC 9207 `iss` | | | |
 | Authorization page → callback → `tools/list` | | | |
 | `tools/call` with JSON and with SSE responses | | | |
-| Refresh after 15 min succeeds; **rotation** accepted (Gemini especially) | | | |
+| Refresh after 15 min succeeds; public clients: rotation accepted; confidential clients (Gemini's DCR default): the same refresh token keeps working | | | |
 | Concurrent / retried refresh: does the client trigger reuse detection? | | | |
 | Revocation called when the connector is removed? Grant actually revoked? | | | |
 | Re-authorization with a changed upstream on the same URL | | | |
 | Behaviour on `502 upstream_auth_error` and on `401 invalid_token` | | | |
 | `Origin` header present on MCP requests? | | | |
 | Long `state` / long redirect URI accepted | | | |
+| Gemini: AS metadata path requested (`/oauth/mcp/<label>/.well-known/oauth-authorization-server` expected); `state` echoed on success and cancel (record only its length, never the value) | | | |
+| If the authorization page shows a `state` error: the length and reason it shows | | | |
 
 - **ChatGPT**: confirm the token endpoint is called with `none` (CIMD).
-- **Gemini**: if rotating refresh tokens break the connection, record whether Gemini's DCR registration is confidential. Only a confidential client could use `ROTATE_CONFIDENTIAL_REFRESH = false` (SPEC §8); public clients must rotate.
+- **Gemini**: record whether its DCR registration is confidential (`token_endpoint_auth_method` in the registration response; the RFC 7591 default is `client_secret_basic`). Confidential clients keep their refresh token since 1.3.0 (Google asks for no rotation); a public registration still rotates, as RFC 9700 requires.
 - **Claude Web**: record the CIMD client ID URL.
 
 ## 3. Cloudflare Access (optional mode)
@@ -112,8 +116,8 @@ If private addresses are reachable, document it prominently and make `UPSTREAM_H
 
 ## Local verification already done (not a substitute for the above)
 
-- `npm test`: 149 tests in local workerd with mock upstreams and one real workerd fetch through a local gzip fixture (offline), plus 14 `node --test` cases for `scripts/deploy.mjs` and `wrangler.jsonc` against a mocked wrangler (new / pre-created / existing / migrated / lost / unclear / name override / cleanup / `keep_vars`). The script's assumptions about the installed wrangler are checked against its source.
-- `npm run test:e2e` (CI: Chromium, mobile Chromium, Firefox, WebKit): real browsers against the built Worker in local workerd over self-signed HTTPS; the browser's requests to the proxy are not intercepted. Covers the flows listed in SPEC §17. Before the fix for issue #18 every browser sent `Origin: null` and 9 of 10 flows failed; this suite is what proves the fix. Access mode there is Miniflare's Access emulation, not real Cloudflare Access; the callback is checked by the browser starting the navigation, not by a real client.
+- `npm test`: 163 tests in local workerd with mock upstreams and one real workerd fetch through a local gzip fixture (offline), plus 14 `node --test` cases for `scripts/deploy.mjs` and `wrangler.jsonc` against a mocked wrangler (new / pre-created / existing / migrated / lost / unclear / name override / cleanup / `keep_vars`). The script's assumptions about the installed wrangler are checked against its source.
+- `npm run test:e2e` (CI: Chromium, mobile Chromium, Firefox, WebKit): real browsers against the built Worker in local workerd over self-signed HTTPS; the browser's requests to the proxy are not intercepted. Covers the flows listed in SPEC §17. Before the fix for issue #18 every browser sent `Origin: null` and 9 of 10 flows failed; this suite is what proves the fix. Issue #26 added a Gemini-shaped flow (DCR on `/mcp/devin`, `client_secret_basic`, `state` of 1025–8192 random characters and one filling a 16 KiB URL) and the official MCP TypeScript SDK client (discovery, DCR, PKCE, token, initialize, tools, refresh); all of them failed before the fix. Access mode there is Miniflare's Access emulation, not real Cloudflare Access; the callback is checked by the browser starting the navigation, not by a real client.
 - `scripts/deploy.mjs` was **not** run against real wrangler or a real account.
 - That real-fetch test showed that local workerd hands gzip bodies through **undecoded**; the proxy now decodes gzip itself. Production behaviour is still item 5.
 - `wrangler dev` smoke test (v1): register → authorize → exchange → refresh → replay detection.
