@@ -86,15 +86,11 @@ export function homePage(origin: string, noAuth: boolean): Response {
   const root = `${origin}/mcp`;
   const L = (k: Msg, v: Record<string, string> = {}) => esc(t(k, v));
   const body = `<div class="top"><h1>${L('home.title')}</h1></div>
-<p class="card warn">${L('experimental')}</p>
 ${noAuth ? `<p class="card warn" role="note">${L('noauth.home')}</p>` : ''}
-<p>${L('home.intro')}</p>
 <section class="card" aria-labelledby="u"><h2 id="u">${L('home.url')}</h2>
-<div class="with-btn"><code id="mcp-url" class="host">${esc(root)}</code>${copyButton('mcp-url')}</div>
-<p class="hint">${L('home.urlHint')}</p></section>
-<section aria-labelledby="l"><h2 id="l">${L('home.labels')}</h2><p>${esc(t('home.labelsBody', { example: `${root}/work`, root }))}</p></section>
-<section aria-labelledby="s"><h2 id="s">${L('home.steps')}</h2><ol><li>${L('home.step1')}</li><li>${L('home.step2')}</li><li>${L('home.step3')}</li><li>${L('home.step4')}</li></ol></section>
-<section aria-labelledby="r"><h2 id="r">${L('home.recover')}</h2><p>${L('home.recoverBody')}</p></section>`;
+<div class="with-btn"><code id="mcp-url" class="host">${esc(root)}</code>${copyButton('mcp-url')}</div></section>
+<p>${esc(t('home.labelsBody', { example: `${root}/work`, root }))}</p>
+<p class="hint">${L('home.recoverBody')} ${L('experimental')}</p>`;
   return htmlPage(t('home.title'), body, { script: true });
 }
 
@@ -106,8 +102,7 @@ export function setupPage(problems: string[]): Response {
 <p>${L('setup.how')}</p>
 <section class="card" aria-labelledby="g"><h2 id="g">${L('setup.gen')}</h2>
 <div class="with-btn"><code id="gen-out" class="host" aria-live="polite"></code></div>
-<div class="actions"><button type="button" data-gen="gen-out" hidden>${L('setup.genButton')}</button>${copyButton('gen-out')}</div>
-<p class="hint">${L('setup.genHint')}</p></section>`;
+<div class="actions"><button type="button" data-gen="gen-out" hidden>${L('setup.genButton')}</button>${copyButton('gen-out')}</div></section>`;
   return htmlPage(t('setup.title'), body, { status: 503, script: true });
 }
 
@@ -170,8 +165,8 @@ export function consentPage(v: ConsentView): Response {
   };
 
   const badge = v.kind === 'dcr' ? 'badge.dcr' : v.checked ? 'badge.cimdChecked' : 'badge.cimdUnchecked';
-  const note = v.kind === 'dcr' ? 'note.dcr' : v.checked ? 'note.cimdChecked' : 'note.cimdUnchecked';
-  const progress = v.kind === 'cimd' ? `<p class="card" role="note">${L(v.askUpstream ? 'progress.step2' : 'progress.step1')}</p>` : '';
+  const note = v.kind === 'dcr' ? 'note.dcr' : v.checked ? 'note.cimdChecked' : null;
+  const progress = v.kind === 'cimd' ? `<p class="hint">${L(v.askUpstream ? 'progress.step2' : 'progress.step1')}</p>` : '';
   const summary = errs.length
     ? `<div class="summary" role="alert" tabindex="-1"><p class="err">${L('err.summary')}</p><ul>${errs
       .map((e) => (e.field ? `<li><a href="#${/^h\d$/.test(e.field) ? `${e.field}_name` : e.field}">${esc(e.message)}</a></li>` : `<li>${esc(e.message)}</li>`))
@@ -182,7 +177,7 @@ export function consentPage(v: ConsentView): Response {
 ${input('upstream_url', t('upstream.label'), 'url', { hint: t('upstream.hint'), required: true, ac: 'off' })}</section>
 <fieldset><legend>${L('step.auth')}</legend>
 ${radio('none', 'auth.none')}${radio('bearer', 'auth.bearer')}${radio('basic', 'auth.basic')}${authErr ? `<p class="ferr" id="auth-err">${esc(authErr.message)}</p>` : ''}
-<div class="f-bearer">${input('bearer_token', t('auth.bearer'), 'password', { hint: t('auth.bearerHint') })}</div>
+<div class="f-bearer">${input('bearer_token', t('auth.bearer'), 'password')}</div>
 <div class="f-basic row"><div>${input('basic_user', t('auth.user'), 'text')}</div><div>${input('basic_pass', t('auth.pass'), 'password')}</div></div>
 </fieldset>
 <fieldset><legend>${L('auth.extra')}</legend>
@@ -191,8 +186,7 @@ ${radio('none', 'auth.none')}${radio('bearer', 'auth.bearer')}${radio('basic', '
 <p class="lbl">${L('auth.custom')}</p>${headerRow(1)}
 <details${errs.some((e) => /^h[2-9]$/.test(e.field ?? '')) ? ' open' : ''}><summary>${L('auth.more')}</summary>${Array.from({ length: CUSTOM_ROWS - 1 }, (_, i) => headerRow(i + 2)).join('')}</details>
 <p class="hint">${L('auth.limits')}</p>
-</fieldset>
-<section class="card warn" aria-labelledby="s4"><h2 id="s4">${L('step.review')}</h2><p>${L('review.body')}</p></section>`
+</fieldset>`
     : '';
 
   const body = `<div class="top"><h1>${L('authorize.title')}</h1></div>
@@ -206,11 +200,11 @@ ${progress}
 ${v.clientName ? `<dt>${L('client.name')}</dt><dd>${esc(v.clientName)}</dd>` : ''}
 <dt>${L('client.resource')}</dt><dd><code>${esc(v.resource)}</code></dd>
 <dt>${L('client.scope')}</dt><dd><code>mcp:access</code></dd>
-</dl><p class="hint">${L(note)}</p></section>
+</dl>${note ? `<p class="hint">${L(note)}</p>` : ''}</section>
 <form method="post" action="${esc(v.action)}" data-once>
 <input type="hidden" name="tx" value="${esc(v.tx)}">
 ${v.noAuth ? `<p class="card warn" role="note">${L('noauth.consent')}</p>` : ''}
-${v.askSecret ? `<section class="card" aria-labelledby="si"><h2 id="si">${L('step.signin')}</h2>${input('admin_secret', t('admin.label'), 'password', { hint: t('admin.hint'), required: true, ac: 'current-password' })}</section>` : ''}
+${v.askSecret ? `<section class="card">${input('admin_secret', t('admin.label'), 'password', { required: true, ac: 'current-password' })}</section>` : ''}
 ${upstream}
 <div class="actions">
 <button class="primary" type="submit" name="action" value="${v.askUpstream ? 'authorize' : 'verify'}" data-busy="${L(v.askUpstream ? 'authorize.busy' : 'verify.busy')}">${L(v.askUpstream ? 'authorize.button' : v.askSecret ? 'verify.button' : 'verify.buttonCheck')}</button>

@@ -92,7 +92,6 @@ test.describe('password mode (ADMIN_SECRET set)', () => {
     const { verifier, challenge } = await pkce();
     await page.goto(authorizeUrl(p, CIMD, challenge));
     await expect(page.getByText('Step 1 of 2')).toBeVisible();
-    await expect(page.getByText('Next: the upstream MCP server URL and its authentication')).toBeVisible();
     await expect(page.locator('#upstream_url')).toHaveCount(0);
     await page.fill('#admin_secret', ADMIN);
     const post = nextPost(page);

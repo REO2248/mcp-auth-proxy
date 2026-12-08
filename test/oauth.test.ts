@@ -307,7 +307,7 @@ describe('authorization request validation and consent protection', () => {
     expect(html).toMatch(/id="cf_access"[^>]*checked/);
     expect(html).not.toContain('user-1');
     expect(html).not.toMatch(/sekrit/i);
-    expect(html).toContain('the URL, header names and every secret value were cleared');
+    expect(html).toContain('URL, header names and every secret value were cleared');
   });
 
   it('renders an accessible, script-light page and escapes client-controlled text', async () => {
