@@ -37,7 +37,7 @@ User reports (not our tests): ChatGPT connected with 1.2.1. Gemini App with 1.2.
 | Preview (non-production) branch build: no key generated | not tested | |
 | CLI: `npm run deploy` on a new Worker, then again; `npx wrangler secret put ADMIN_SECRET` | not tested | |
 | Upgrade from v1.1: existing `TOKEN_KEY` kept, only `TOKEN_KEY_PROVISIONED` added; connections keep working; existing DO migrates | not tested | |
-| `ADMIN_SECRET` with non-ASCII text (e.g. Japanese, emoji) set via dashboard and via `wrangler secret put`: typing it on the page matches | not tested | |
+| `ADMIN_SECRET` with non-ASCII text (an accented letter, an emoji) set via dashboard and via `wrangler secret put`: typing it on the page matches | not tested | |
 | Changing / deleting `ADMIN_SECRET` while an authorization page is open → "configuration changed" (409) | not tested | |
 | Dashboard variable `AUTH_MODE=access` (and `PUBLIC_ORIGIN`, `UPSTREAM_HOST_ALLOWLIST`) set, then a Git push / `npm run deploy`: all variables still there and Access mode still active (issue #19) | not tested | |
 | Updating a Deploy-button copy with `git merge upstream/main` + push: `TOKEN_KEY`, `ADMIN_SECRET` and connections kept | not tested | |
@@ -76,7 +76,7 @@ User reports (not our tests): ChatGPT connected with 1.2.1. Gemini App with 1.2.
 | Self-hosted Access application on `<worker>.workers.dev/authorize` (path only) works; if not, with a custom domain + `PUBLIC_ORIGIN` | not tested | |
 | `/authorize/...` shows the Access login; `/token`, `/register`, `/.well-known`, `/mcp` do not | not tested | |
 | `ctx.access.getIdentity()` returns the user; the page does not ask for `ADMIN_SECRET` | not tested | |
-| Different identity mid-flow (second browser profile) → 403, also for the language switch and cancel | not tested | |
+| Different identity mid-flow (second browser profile) → 403, also for cancel | not tested | |
 | Bypass paths (other host names, preview URLs) → 403 / 421 | not tested | |
 
 ## 4. Egress boundary (issue #9) — controlled domains only
@@ -117,7 +117,7 @@ If private addresses are reachable, document it prominently and make `UPSTREAM_H
 ## Local verification already done (not a substitute for the above)
 
 - `npm test`: 163 tests in local workerd with mock upstreams and one real workerd fetch through a local gzip fixture (offline), plus 14 `node --test` cases for `scripts/deploy.mjs` and `wrangler.jsonc` against a mocked wrangler (new / pre-created / existing / migrated / lost / unclear / name override / cleanup / `keep_vars`). The script's assumptions about the installed wrangler are checked against its source.
-- `npm run test:e2e` (CI: Chromium, mobile Chromium, Firefox, WebKit): real browsers against the built Worker in local workerd over self-signed HTTPS; the browser's requests to the proxy are not intercepted. Covers the flows listed in SPEC §17. Before the fix for issue #18 every browser sent `Origin: null` and 9 of 10 flows failed; this suite is what proves the fix. Issue #26 added a Gemini-shaped flow (DCR on `/mcp/devin`, `client_secret_basic`, `state` of 1025–8192 random characters and one filling a 16 KiB URL) and the official MCP TypeScript SDK client (discovery, DCR, PKCE, token, initialize, tools, refresh); all of them failed before the fix. Access mode there is Miniflare's Access emulation, not real Cloudflare Access; the callback is checked by the browser starting the navigation, not by a real client.
+- `npm run test:e2e` (CI: Chromium, mobile Chromium, Firefox, WebKit): real browsers against the built Worker in local workerd over self-signed HTTPS; the browser's requests to the proxy are not intercepted. Covers the flows in `e2e/`: password, no-password and emulated Access consent, DCR and CIMD, errors, cancel, JavaScript off, cross-site submissions and gzip. Before the fix for issue #18 every browser sent `Origin: null` and 9 of 10 flows failed; this suite is what proves the fix. Issue #26 added a Gemini-shaped flow (DCR on `/mcp/devin`, `client_secret_basic`, `state` of 1025–8192 random characters and one filling a 16 KiB URL) and the official MCP TypeScript SDK client (discovery, DCR, PKCE, token, initialize, tools, refresh); all of them failed before the fix. Access mode there is Miniflare's Access emulation, not real Cloudflare Access; the callback is checked by the browser starting the navigation, not by a real client.
 - `scripts/deploy.mjs` was **not** run against real wrangler or a real account.
 - That real-fetch test showed that local workerd hands gzip bodies through **undecoded**; the proxy now decodes gzip itself. Production behaviour is still item 5.
 - `wrangler dev` smoke test (v1): register → authorize → exchange → refresh → replay detection.

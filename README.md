@@ -1,6 +1,6 @@
 # MCP Auth Proxy
 
-**One Worker. Any compatible remote MCP.** · [日本語](README.ja.md)
+**One Worker. Any compatible remote MCP.**
 
 A Cloudflare Worker that lets web MCP clients that require OAuth (ChatGPT, Gemini App, Claude Web, …) use a remote MCP server that is only protected by static HTTP headers (Bearer token, Basic, API key, Cloudflare Access service token).
 
@@ -18,8 +18,6 @@ A Cloudflare Worker that lets web MCP clients that require OAuth (ChatGPT, Gemin
 > - **Cloudflare Access**: protecting only the `/authorize` path on a `workers.dev` host name.
 > - **Egress / SSRF**: that a public name resolving to a private IP cannot be reached from Workers. Until this is confirmed, set `UPSTREAM_HOST_ALLOWLIST`.
 > - Production behaviour of compressed upstream responses and client disconnects; real browsers and assistive technology on the authorization page.
-
-Specification (Japanese): [SPEC.md](SPEC.md).
 
 ## How it works
 
@@ -183,7 +181,7 @@ The default protection is `ADMIN_SECRET` (or none, if it is empty). Alternativel
 1. In Zero Trust → Access → Applications, create a self-hosted application for **only** the path `<worker>.<account>.workers.dev/authorize`. Do not protect `/token`, `/register`, `/revoke`, `/.well-known` or `/mcp` (clients would hit the Access login page).
 2. In the dashboard (Worker → Settings → Variables and Secrets), add the text variable `AUTH_MODE` with the value `access`. Do **not** add a `vars` block to `wrangler.jsonc`: values there override the dashboard on every deploy. `ADMIN_SECRET` is ignored in Access mode, and Access mode never falls back to "no password".
    - Recommended: also set `ADMIN_SECRET`. It is unused while `AUTH_MODE=access`, but if the variable is ever removed, the page asks for that password instead of becoming password-less.
-3. The Worker reads the identity with `ctx.access.getIdentity()`, which only exists when Access authenticated the request. Without it, or if the identity changes during an authorization, every POST of the page (language switch and cancel included) answers 403 (fail closed). `Cf-Access-*` request headers are never trusted.
+3. The Worker reads the identity with `ctx.access.getIdentity()`, which only exists when Access authenticated the request. Without it, or if the identity changes during an authorization, every POST of the page (cancel included) answers 403 (fail closed). `Cf-Access-*` request headers are never trusted.
 4. Connections approved earlier keep working when you switch modes or remove someone from Access: grants live in the clients' tokens (up to 90 days). To cut them off, revoke the upstream credential or rotate `TOKEN_KEY`.
 
 Path-level Access on a `workers.dev` host name is not verified. If it does not work, attach a custom domain and pin it with `PUBLIC_ORIGIN`.
@@ -221,7 +219,7 @@ It applies per client IP (as an HMAC, never stored raw) to `POST /authorize`, `/
 
 - **What is verified**: only automated tests, all offline.
   - 163 tests run in local workerd with mock upstreams: OAuth flows, auth modes, replay handling, token schema and size limits, egress name checks, redirects, caching options, streaming, compression and UI escaping. Another 14 test the deploy script and `wrangler.jsonc` against a mocked wrangler.
-  - Real browsers (Chromium, Firefox, WebKit and a mobile Chromium profile) run the authorization page against the built Worker in local workerd over HTTPS: password, no-password and (emulated) Access modes, DCR and CIMD, every authentication type, errors, language switch, back button, cancel, JavaScript off, cross-site and sandboxed submissions, and the whole chain through token exchange, MCP calls, refresh and revocation. Also a Gemini-shaped flow (dynamic registration on a labelled URL, `state` values from 1025 characters up to a full 16 KiB URL) and the official MCP TypeScript SDK client.
+  - Real browsers (Chromium, Firefox, WebKit and a mobile Chromium profile) run the authorization page against the built Worker in local workerd over HTTPS: password, no-password and (emulated) Access modes, DCR and CIMD, every authentication type, errors, cancel, JavaScript off, cross-site and sandboxed submissions, and the whole chain through token exchange, MCP calls, refresh and revocation. Also a Gemini-shaped flow (dynamic registration on a labelled URL, `state` values from 1025 characters up to a full 16 KiB URL) and the official MCP TypeScript SDK client.
   - Nothing has been verified on production Cloudflare, with real Cloudflare Access or with real clients.
 - **No admin password**: anyone who reaches the Worker can create connections and relay traffic through it (see [Deploy](#1-choose-an-admin-password-optional)). Existing connections stay private: their credentials live only inside the tokens their clients hold. The URL checks, size limits, registration admission, optional rate limiter and allowlist all still apply. Unauthenticated visitors can also make the Worker fetch a client's metadata document, one fetch per explicit "check" with the same URL checks. That is no more than the proxy itself allows.
 - **Admin password strength**: whatever you set is accepted. A weak password is no real protection, because there is no lockout and rate limiting is optional and approximate.

@@ -46,8 +46,9 @@ describe('no admin password (ADMIN_SECRET empty or unset)', () => {
       const code = new URL(r.headers.get('location')!).searchParams.get('code')!;
       expect((await exchange(e, id, code, s.verifier)).status).toBe(200);
     }
-    const ja = await (await send(NO_AUTH, '/?lang=ja')).text();
-    expect(ja).toContain('管理用パスワード（ADMIN_SECRET）が空または未設定');
+    const ignored = await (await send(NO_AUTH, '/?lang=ja', { headers: { 'accept-language': 'ja' } })).text();
+    expect(ignored).toContain('No admin password is set');
+    expect(ignored).toContain('<html lang="en">');
   });
 
   it('keeps CSRF, origin, PKCE, redirect and client checks', async () => {

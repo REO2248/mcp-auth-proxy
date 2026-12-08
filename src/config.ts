@@ -10,7 +10,7 @@ export interface Env {
   RATE_LIMITER?: RateLimit;
 }
 
-/** Lifetimes in seconds. Fixed on purpose: see SPEC.md §9.3. */
+/** Lifetimes in seconds. Fixed; the README lists them under Configuration. */
 export const TTL = {
   tx: 600,
   code: 120,

@@ -149,7 +149,7 @@ describe('configuration and token schema (#8)', () => {
     expect(problems({})).toEqual(['TOKEN_KEY is missing']);
     expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: 'with\r\nbreak' })).toEqual(['ADMIN_SECRET contains a line break, which a browser password field cannot submit']);
     expect(problems({ TOKEN_KEY: 'A'.repeat(43), ADMIN_SECRET: admin })).toEqual(['TOKEN_KEY is invalid']);
-    expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: key })).toEqual([]); // discouraged, not refused (SPEC §8)
+    expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: key })).toEqual([]); // discouraged, not refused (README: do not use TOKEN_KEY as the password)
     expect(problems({ TOKEN_KEY: key, AUTH_MODE: 'none' })).toEqual(['AUTH_MODE is invalid']);
     expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: admin, UPSTREAM_HOST_ALLOWLIST: '.com' })).toEqual(['UPSTREAM_HOST_ALLOWLIST is invalid']);
     expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: admin, UPSTREAM_HOST_ALLOWLIST: 'https://api.example.net' })).toEqual(['UPSTREAM_HOST_ALLOWLIST is invalid']);
@@ -163,10 +163,11 @@ describe('configuration and token schema (#8)', () => {
     const health = await worker.fetch(new Request(`${ORIGIN}/healthz`) as Request<unknown, IncomingRequestCfProperties>, e, ctx);
     expect(health.status).toBe(503);
     expect(await health.text()).toBe('misconfigured: TOKEN_KEY is missing');
-    const home = await worker.fetch(new Request(`${ORIGIN}/?lang=ja`) as Request<unknown, IncomingRequestCfProperties>, e, ctx);
+    const home = await worker.fetch(new Request(`${ORIGIN}/?lang=ja`, { headers: { 'accept-language': 'ja' } }) as Request<unknown, IncomingRequestCfProperties>, e, ctx);
     expect(home.status).toBe(503);
     const html = await home.text();
-    expect(html).toContain('初期設定が必要です');
+    expect(html).toContain('Setup required');
+    expect(html).toContain('<html lang="en">');
     expect(html).not.toContain(ADMIN);
     const mcp = await worker.fetch(new Request(`${ORIGIN}/mcp`, { method: 'POST' }) as Request<unknown, IncomingRequestCfProperties>, e, ctx);
     expect(mcp.status).toBe(503);

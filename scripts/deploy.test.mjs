@@ -127,7 +127,7 @@ test('a failed deploy is reported and still cleans up the secrets file', () => {
 });
 
 test('sequential deploys generate only once', () => {
-  // Second run sees what the first created. (Two first deploys racing in parallel are not covered: see SPEC.)
+  // Second run sees what the first created. Two first deploys racing in parallel are not covered.
   assert.ok(run({ list: 'missing' }).secretsSeen[KEY]);
   assert.equal(run({ list: [KEY, MARKER] }).secretsSeen, null);
 });
