@@ -102,7 +102,7 @@ test.describe('password mode (ADMIN_SECRET set)', () => {
     await expect(page.locator('#admin_secret')).toHaveCount(0);
     await page.fill('#upstream_url', 'https://upstream.example.net/mcp');
     await page.check('#auth_basic');
-    await page.fill('#basic_user', 'ユーザー');
+    await page.fill('#basic_user', 'José');
     await page.fill('#basic_pass', ' pass with spaces ');
     await page.check('#cf_access');
     await page.fill('#cf_client_id', 'cf-id.access');
@@ -114,7 +114,7 @@ test.describe('password mode (ADMIN_SECRET set)', () => {
     expect((await rpc(p, t.access, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).status).toBe(200);
     const h = p.received[before]!.headers;
     // Basic credentials are sent byte for byte: UTF-8, surrounding spaces of the password kept.
-    expect(h['authorization']).toBe(`Basic ${Buffer.from('ユーザー: pass with spaces ', 'utf8').toString('base64')}`);
+    expect(h['authorization']).toBe(`Basic ${Buffer.from('José: pass with spaces ', 'utf8').toString('base64')}`);
     expect(h['cf-access-client-id']).toBe('cf-id.access');
     expect(h['cf-access-client-secret']).toBe('cf-secret-value');
   });

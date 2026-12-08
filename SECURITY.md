@@ -14,11 +14,11 @@ This project is experimental: it has not been verified against real clients or a
 
 ## Security model (summary)
 
-See README "Security model and limitations" and SPEC.md §7–§13. In short:
+See README "Security model and limitations". In short:
 
 - Self-hosted, trusted operator only; not a public multi-tenant service.
 - `ADMIN_SECRET` is optional and free-form. Without it, anyone who reaches the Worker can create connections and use it as a public proxy. That is a documented, operator-chosen mode, not a vulnerability. Existing connections stay private in that mode. Weak admin passwords are accepted and are no protection.
-- `TOKEN_KEY` is generated once by `npm run deploy` and never regenerated or overwritten by it (SPEC.md §14.1). A report showing that the script can replace or reveal an existing key is a vulnerability.
+- `TOKEN_KEY` is generated once by `npm run deploy` and never regenerated or overwritten by it (README "How TOKEN_KEY is created"). A report showing that the script can replace or reveal an existing key is a vulnerability.
 - Upstream credentials live only inside encrypted tokens held by the client. Whoever holds `TOKEN_KEY` can decrypt every token; there is no forward secrecy.
 - Refresh tokens of public clients rotate with replay detection. Confidential clients (with a client secret) keep the same refresh token, as Google requires for Gemini; it is bound to the client and useless without its secret, and the grant ends after 90 days.
 - Values a client sends to be echoed (`state`) are never logged, stored outside the encrypted transaction, or shown; error pages show only their length. Please do the same in reports.

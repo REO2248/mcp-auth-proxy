@@ -149,7 +149,7 @@ describe('configuration and token schema (#8)', () => {
     expect(problems({})).toEqual(['TOKEN_KEY is missing']);
     expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: 'with\r\nbreak' })).toEqual(['ADMIN_SECRET contains a line break, which a browser password field cannot submit']);
     expect(problems({ TOKEN_KEY: 'A'.repeat(43), ADMIN_SECRET: admin })).toEqual(['TOKEN_KEY is invalid']);
-    expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: key })).toEqual([]); // discouraged, not refused (SPEC §8)
+    expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: key })).toEqual([]); // discouraged, not refused (README: do not use TOKEN_KEY as the password)
     expect(problems({ TOKEN_KEY: key, AUTH_MODE: 'none' })).toEqual(['AUTH_MODE is invalid']);
     expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: admin, UPSTREAM_HOST_ALLOWLIST: '.com' })).toEqual(['UPSTREAM_HOST_ALLOWLIST is invalid']);
     expect(problems({ TOKEN_KEY: key, ADMIN_SECRET: admin, UPSTREAM_HOST_ALLOWLIST: 'https://api.example.net' })).toEqual(['UPSTREAM_HOST_ALLOWLIST is invalid']);

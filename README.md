@@ -19,8 +19,6 @@ A Cloudflare Worker that lets web MCP clients that require OAuth (ChatGPT, Gemin
 > - **Egress / SSRF**: that a public name resolving to a private IP cannot be reached from Workers. Until this is confirmed, set `UPSTREAM_HOST_ALLOWLIST`.
 > - Production behaviour of compressed upstream responses and client disconnects; real browsers and assistive technology on the authorization page.
 
-Specification (Japanese): [SPEC.md](SPEC.md).
-
 ## How it works
 
 ```
