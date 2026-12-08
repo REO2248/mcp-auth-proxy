@@ -6,16 +6,15 @@ export function esc(s: string): string {
 }
 
 const CSS = `
-:root{color-scheme:light dark;--fg:#1b1c1f;--muted:#53575e;--bg:#fff;--card:#f5f6f8;--line:#c9cdd3;--accent:#0b57d0;--onaccent:#fff;--warn:#6b3a00;--warnbg:#fff1db;--err:#a8221a;--focus:#0b57d0}
-@media (prefers-color-scheme:dark){:root{--fg:#eceef1;--muted:#b4b9c0;--bg:#141619;--card:#1e2227;--line:#454b54;--accent:#8ab4f8;--onaccent:#10131a;--warn:#ffd08a;--warnbg:#3a2a12;--err:#ffb4ab;--focus:#8ab4f8}}
+:root{color-scheme:light dark;--fg:#1b1c1f;--muted:#53575e;--bg:#fff;--line:#c9cdd3;--accent:#0b57d0;--onaccent:#fff;--warn:#6b3a00;--err:#a8221a;--focus:#0b57d0}
+@media (prefers-color-scheme:dark){:root{--fg:#eceef1;--muted:#b4b9c0;--bg:#141619;--line:#454b54;--accent:#8ab4f8;--onaccent:#10131a;--warn:#ffd08a;--err:#ffb4ab;--focus:#8ab4f8}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:680px;margin:0 auto;padding:20px 16px 48px}h1{font-size:1.4rem;margin:0}h2,legend{font-size:1.05rem;font-weight:700;margin:0 0 8px;padding:0}
-.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
-.card,fieldset{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:14px 0}
+main{max-width:680px;margin:0 auto;padding:20px 16px 48px}h1{font-size:1.4rem;margin:0 0 16px}h2,legend{font-size:1.05rem;font-weight:700;margin:22px 0 8px;padding:0}
+fieldset{border:0;padding:0;margin:0;min-inline-size:0}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:8px 0 0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
 .host{font-size:1.3rem;font-weight:700;margin:2px 0;overflow-wrap:anywhere}.badge{display:inline-block;font-size:.8rem;padding:1px 8px;border-radius:999px;border:1px solid var(--line);margin-left:6px}
-.warn{background:var(--warnbg);color:var(--warn);border-color:transparent}.ferr,.err{color:var(--err);font-weight:600}.ferr{margin:4px 0 0}
-.summary{border:2px solid var(--err);border-radius:10px;padding:10px 14px}.summary a{color:var(--err)}
+.warn{color:var(--warn);font-weight:600}.ferr,.err{color:var(--err);font-weight:600}.ferr{margin:4px 0 0}
+.summary{margin:12px 0}.summary a{color:var(--err)}
 label,.lbl{display:block;margin:12px 0 4px;font-weight:600}.choice{display:flex;gap:10px;align-items:center;margin:8px 0;font-weight:500}
 .choice input{width:1.2rem;height:1.2rem;margin:0}
 input[type=text],input[type=password],input[type=url]{width:100%;min-height:44px;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit}
@@ -24,7 +23,7 @@ input[aria-invalid=true]{border:2px solid var(--err)}
 .row{display:grid;grid-template-columns:1fr 1.4fr;gap:8px}@media (max-width:520px){.row{grid-template-columns:1fr}dl{grid-template-columns:1fr}}
 .hint{color:var(--muted);font-size:.9rem;margin:4px 0 0}
 .actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:20px}
-button{font:inherit;min-height:44px;padding:9px 18px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+button{font:inherit;min-height:44px;padding:9px 18px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer}
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--onaccent);font-weight:700}button.small{min-height:44px;padding:6px 12px}
 :focus-visible{outline:3px solid var(--focus);outline-offset:2px}code{font-size:.92em;overflow-wrap:anywhere}
 details summary{cursor:pointer;margin:12px 0 4px;font-weight:600}
@@ -85,10 +84,10 @@ const copyButton = (target: string) =>
 export function homePage(origin: string, noAuth: boolean): Response {
   const root = `${origin}/mcp`;
   const L = (k: Msg, v: Record<string, string> = {}) => esc(t(k, v));
-  const body = `<div class="top"><h1>${L('home.title')}</h1></div>
-${noAuth ? `<p class="card warn" role="note">${L('noauth.home')}</p>` : ''}
-<section class="card" aria-labelledby="u"><h2 id="u">${L('home.url')}</h2>
-<div class="with-btn"><code id="mcp-url" class="host">${esc(root)}</code>${copyButton('mcp-url')}</div></section>
+  const body = `<h1>${L('home.title')}</h1>
+${noAuth ? `<p class="warn" role="note">${L('noauth.home')}</p>` : ''}
+<h2 id="u">${L('home.url')}</h2>
+<div class="with-btn"><code id="mcp-url" class="host">${esc(root)}</code>${copyButton('mcp-url')}</div>
 <p>${esc(t('home.labelsBody', { example: `${root}/work`, root }))}</p>
 <p class="hint">${L('home.recoverBody')} ${L('experimental')}</p>`;
   return htmlPage(t('home.title'), body, { script: true });
@@ -97,12 +96,12 @@ ${noAuth ? `<p class="card warn" role="note">${L('noauth.home')}</p>` : ''}
 /** Shown on `/` while secrets are missing or invalid. Names the settings, never their values. */
 export function setupPage(problems: string[]): Response {
   const L = (k: Msg) => esc(t(k));
-  const body = `<div class="top"><h1>${L('setup.title')}</h1></div>
+  const body = `<h1>${L('setup.title')}</h1>
 <p>${L('setup.body')}</p><ul class="err">${problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
 <p>${L('setup.how')}</p>
-<section class="card" aria-labelledby="g"><h2 id="g">${L('setup.gen')}</h2>
+<h2 id="g">${L('setup.gen')}</h2>
 <div class="with-btn"><code id="gen-out" class="host" aria-live="polite"></code></div>
-<div class="actions"><button type="button" data-gen="gen-out" hidden>${L('setup.genButton')}</button>${copyButton('gen-out')}</div></section>`;
+<div class="actions"><button type="button" data-gen="gen-out" hidden>${L('setup.genButton')}</button>${copyButton('gen-out')}</div>`;
   return htmlPage(t('setup.title'), body, { status: 503, script: true });
 }
 
@@ -173,8 +172,8 @@ export function consentPage(v: ConsentView): Response {
       .join('')}</ul>${v.askUpstream ? `<p>${L('err.secretsCleared')}</p>` : ''}</div>`
     : '';
   const upstream = v.askUpstream
-    ? `<section class="card" aria-labelledby="s2"><h2 id="s2">${L('step.upstream')}</h2>
-${input('upstream_url', t('upstream.label'), 'url', { hint: t('upstream.hint'), required: true, ac: 'off' })}</section>
+    ? `<h2 id="s2">${L('step.upstream')}</h2>
+${input('upstream_url', t('upstream.label'), 'url', { hint: t('upstream.hint'), required: true, ac: 'off' })}
 <fieldset><legend>${L('step.auth')}</legend>
 ${radio('none', 'auth.none')}${radio('bearer', 'auth.bearer')}${radio('basic', 'auth.basic')}${authErr ? `<p class="ferr" id="auth-err">${esc(authErr.message)}</p>` : ''}
 <div class="f-bearer">${input('bearer_token', t('auth.bearer'), 'password')}</div>
@@ -189,10 +188,10 @@ ${radio('none', 'auth.none')}${radio('bearer', 'auth.bearer')}${radio('basic', '
 </fieldset>`
     : '';
 
-  const body = `<div class="top"><h1>${L('authorize.title')}</h1></div>
+  const body = `<h1>${L('authorize.title')}</h1>
 ${summary}
 ${progress}
-<section class="card" aria-labelledby="s1"><h2 id="s1">${L('step.client')}</h2>
+<h2 id="s1">${L('step.client')}</h2>
 <p>${L('client.returnTo')}</p><p class="host">${esc(redirect.host)}<span class="badge${v.checked && v.kind === 'cimd' ? '' : ' warn'}">${L(badge)}</span></p>
 <dl>
 <dt>${L('client.redirect')}</dt><dd><code>${esc(v.redirectUri)}</code></dd>
@@ -200,11 +199,11 @@ ${progress}
 ${v.clientName ? `<dt>${L('client.name')}</dt><dd>${esc(v.clientName)}</dd>` : ''}
 <dt>${L('client.resource')}</dt><dd><code>${esc(v.resource)}</code></dd>
 <dt>${L('client.scope')}</dt><dd><code>mcp:access</code></dd>
-</dl>${note ? `<p class="hint">${L(note)}</p>` : ''}</section>
+</dl>${note ? `<p class="hint">${L(note)}</p>` : ''}
 <form method="post" action="${esc(v.action)}" data-once>
 <input type="hidden" name="tx" value="${esc(v.tx)}">
-${v.noAuth ? `<p class="card warn" role="note">${L('noauth.consent')}</p>` : ''}
-${v.askSecret ? `<section class="card">${input('admin_secret', t('admin.label'), 'password', { required: true, ac: 'current-password' })}</section>` : ''}
+${v.noAuth ? `<p class="warn" role="note">${L('noauth.consent')}</p>` : ''}
+${v.askSecret ? input('admin_secret', t('admin.label'), 'password', { required: true, ac: 'current-password' }) : ''}
 ${upstream}
 <div class="actions">
 <button class="primary" type="submit" name="action" value="${v.askUpstream ? 'authorize' : 'verify'}" data-busy="${L(v.askUpstream ? 'authorize.busy' : 'verify.busy')}">${L(v.askUpstream ? 'authorize.button' : v.askSecret ? 'verify.button' : 'verify.buttonCheck')}</button>
