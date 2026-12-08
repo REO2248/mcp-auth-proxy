@@ -38,8 +38,19 @@ const sum=document.querySelector('.summary');if(sum)sum.focus();
 const say=(m)=>{const l=document.getElementById('live');if(l)l.textContent=m;};
 for(const b of document.querySelectorAll('[data-copy]')){b.hidden=false;b.addEventListener('click',async()=>{const v=document.getElementById(b.dataset.copy).textContent;try{await navigator.clipboard.writeText(v);say(b.dataset.done);}catch(e){}});}
 for(const b of document.querySelectorAll('[data-gen]')){b.hidden=false;b.addEventListener('click',()=>{const a=crypto.getRandomValues(new Uint8Array(32));let s='';for(const x of a)s+=String.fromCharCode(x);document.getElementById(b.dataset.gen).textContent=btoa(s).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');});}
-for(const f of document.querySelectorAll('form[data-once]')){f.addEventListener('submit',(e)=>{if(f.dataset.sent){e.preventDefault();return;}f.dataset.sent='1';const s=e.submitter;if(s&&s.dataset.busy){s.dataset.label=s.textContent;s.textContent=s.dataset.busy;s.setAttribute('aria-busy','true');}});
-addEventListener('pageshow',()=>{delete f.dataset.sent;for(const s of f.querySelectorAll('[aria-busy]')){s.textContent=s.dataset.label;s.removeAttribute('aria-busy');}});}
+for(const f of document.querySelectorAll('form[data-once]')){
+const restore=()=>{delete f.dataset.sent;for(const s of f.querySelectorAll('[data-busy]')){if(s.dataset.label)s.textContent=s.dataset.label;s.removeAttribute('aria-busy');}};
+let left=false,labelTimer=0,backTimer=0;
+const stop=()=>{clearTimeout(labelTimer);clearTimeout(backTimer);};
+f.addEventListener('submit',(e)=>{if(f.dataset.sent==='1'){e.preventDefault();return;}f.dataset.sent='1';
+backTimer=setTimeout(()=>{if(!left)restore();},4000);
+const s=e.submitter;if(!(s instanceof HTMLButtonElement)||!s.dataset.busy)return;if(!s.dataset.label)s.dataset.label=s.textContent;
+// Mutating the submitter inside this event drops the submission in some engines.
+labelTimer=setTimeout(()=>{if(left||!s.isConnected||f.dataset.sent!=='1')return;s.textContent=s.dataset.busy;s.setAttribute('aria-busy','true');},0);});
+f.addEventListener('invalid',()=>{stop();restore();},true);
+addEventListener('pagehide',()=>{left=true;stop();});
+addEventListener('pageshow',()=>{left=false;stop();restore();});
+}
 `;
 
 export interface PageOptions {

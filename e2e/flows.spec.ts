@@ -153,6 +153,26 @@ test.describe('password mode (ADMIN_SECRET set)', () => {
     expect(hits).toHaveLength(1);
   });
 
+  test('returning to the page clears a stuck Authorizing label', async ({ page }) => {
+    const clientId = await registerPublicClient(p);
+    const { challenge } = await pkce();
+    await page.goto(authorizeUrl(p, clientId, challenge));
+    await page.fill('#admin_secret', ADMIN);
+    await page.fill('#upstream_url', 'https://10.0.0.1/mcp');
+    await page.check('#auth_none');
+    await page.click('button[value="authorize"]');
+    await expect(page.getByRole('alert')).toBeVisible();
+    await page.goBack();
+    const btn = page.locator('button[value="authorize"]');
+    await expect(btn).toHaveText('Authorize');
+    await expect(btn).not.toHaveAttribute('aria-busy', 'true');
+    await page.fill('#admin_secret', ADMIN);
+    await page.fill('#upstream_url', 'https://upstream.example.net/mcp');
+    const post = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/authorize/'));
+    await btn.click();
+    expect((await post).status()).toBe(303);
+  });
+
   test('cancel returns access_denied to the client', async ({ page }) => {
     const hits = catchCallback(page);
     const clientId = await registerPublicClient(p);
