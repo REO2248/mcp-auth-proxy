@@ -76,7 +76,7 @@ User reports (not our tests): ChatGPT connected with 1.2.1. Gemini App with 1.2.
 | Self-hosted Access application on `<worker>.workers.dev/authorize` (path only) works; if not, with a custom domain + `PUBLIC_ORIGIN` | not tested | |
 | `/authorize/...` shows the Access login; `/token`, `/register`, `/.well-known`, `/mcp` do not | not tested | |
 | `ctx.access.getIdentity()` returns the user; the page does not ask for `ADMIN_SECRET` | not tested | |
-| Different identity mid-flow (second browser profile) → 403, also for the language switch and cancel | not tested | |
+| Different identity mid-flow (second browser profile) → 403, also for cancel | not tested | |
 | Bypass paths (other host names, preview URLs) → 403 / 421 | not tested | |
 
 ## 4. Egress boundary (issue #9) — controlled domains only

@@ -163,10 +163,11 @@ describe('configuration and token schema (#8)', () => {
     const health = await worker.fetch(new Request(`${ORIGIN}/healthz`) as Request<unknown, IncomingRequestCfProperties>, e, ctx);
     expect(health.status).toBe(503);
     expect(await health.text()).toBe('misconfigured: TOKEN_KEY is missing');
-    const home = await worker.fetch(new Request(`${ORIGIN}/?lang=ja`) as Request<unknown, IncomingRequestCfProperties>, e, ctx);
+    const home = await worker.fetch(new Request(`${ORIGIN}/?lang=ja`, { headers: { 'accept-language': 'ja' } }) as Request<unknown, IncomingRequestCfProperties>, e, ctx);
     expect(home.status).toBe(503);
     const html = await home.text();
-    expect(html).toContain('初期設定が必要です');
+    expect(html).toContain('Setup required');
+    expect(html).toContain('<html lang="en">');
     expect(html).not.toContain(ADMIN);
     const mcp = await worker.fetch(new Request(`${ORIGIN}/mcp`, { method: 'POST' }) as Request<unknown, IncomingRequestCfProperties>, e, ctx);
     expect(mcp.status).toBe(503);

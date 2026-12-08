@@ -328,22 +328,17 @@ describe('authorization request validation and consent protection', () => {
     expect(html).not.toMatch(/<[^>]+\son[a-z]+=/i); // no inline event handlers
   });
 
-  it('localises the page (Accept-Language, explicit switch) without changing protocol errors', async () => {
+  it('stays in English regardless of Accept-Language, and protocol errors keep their identifiers', async () => {
     const id = (await registerClient()).json['client_id']!;
     const { challenge } = await pkce();
     const q = new URLSearchParams({ response_type: 'code', client_id: id, redirect_uri: CALLBACK, code_challenge: challenge, code_challenge_method: 'S256' });
     const ja = await call(`/authorize/mcp?${q}`, { headers: { 'accept-language': 'ja-JP,ja;q=0.9,en;q=0.8' } });
     const html = await ja.text();
-    expect(html).toContain('<html lang="ja">');
-    expect(html).toContain('MCP 接続の認可');
-    const cookie = (ja.headers.get('set-cookie') ?? '').split(';')[0]!;
-    const tx = /name="tx" value="([^"]+)"/.exec(html)![1]!;
-    const en = await submit('/mcp', { tx, cookie }, { action: 'lang', lang: 'en' });
-    expect(en.status).toBe(200);
-    expect(await en.text()).toContain('<html lang="en">');
+    expect(html).toContain('<html lang="en">');
+    expect(html).toContain('Authorize MCP connection');
+    expect(html).not.toContain('name="lang"');
     const fr = await call(`/authorize/mcp?${q}`, { headers: { 'accept-language': 'fr-FR' } });
     expect(await fr.text()).toContain('<html lang="en">');
-    // Machine-readable errors keep their standard identifiers in every language.
     const bad = await call(`/authorize/mcp?${q}&scope=admin`, { headers: { 'accept-language': 'ja' } });
     expect(new URL(bad.headers.get('location')!).searchParams.get('error')).toBe('invalid_scope');
   });

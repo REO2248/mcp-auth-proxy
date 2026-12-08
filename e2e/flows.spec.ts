@@ -119,19 +119,13 @@ test.describe('password mode (ADMIN_SECRET set)', () => {
     expect(h['cf-access-client-secret']).toBe('cf-secret-value');
   });
 
-  test('language switch, back button, errors keep only the auth choice, fixing them succeeds', async ({ page }) => {
+  test('errors keep only the auth choice, fixing them succeeds', async ({ page }) => {
     const hits = catchCallback(page);
     const clientId = await registerPublicClient(p);
     const { challenge } = await pkce();
     await page.goto(authorizeUrl(p, clientId, challenge, { state: 's'.repeat(1024) }));
-    // Language switch is a POST too: it must pass the same-origin check in a real browser.
-    let post = nextPost(page);
-    await page.click('button[name="lang"][value="ja"]');
-    expect((await post).status()).toBe(200);
-    await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
-    // Back button: the original page (and its transaction) still works.
-    await page.goBack();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await expect(page.locator('button[name="lang"]')).toHaveCount(0);
 
     await page.fill('#admin_secret', ADMIN);
     await page.fill('#upstream_url', `https://upstream.example.net/${'p'.repeat(1500)}`);
@@ -139,7 +133,7 @@ test.describe('password mode (ADMIN_SECRET set)', () => {
     await page.fill('#bearer_token', ' leading-space-token');
     await page.fill('#h1_name', 'X-Name-Sekrit');
     await page.fill('#h1_value', 'v');
-    post = nextPost(page);
+    const post = nextPost(page);
     await page.click('button[value="authorize"]');
     expect((await post).status()).toBe(400);
     await expect(page.getByRole('alert')).toBeVisible();
@@ -266,16 +260,14 @@ test.describe('Cloudflare Access mode (local Access emulation, not real Access)'
   });
   test.afterAll(async () => p.close());
 
-  test('no password field; language switch, verify and approve all pass', async ({ page }) => {
+  test('no password field; verify and approve both pass', async ({ page }) => {
     const hits = catchCallback(page);
     const { challenge } = await pkce();
     await page.goto(authorizeUrl(p, CIMD, challenge));
     await expect(page.locator('#admin_secret')).toHaveCount(0);
     await expect(page.getByText('has no admin password')).toHaveCount(0);
-    let post = nextPost(page);
-    await page.click('button[name="lang"][value="ja"]');
-    expect((await post).status()).toBe(200);
-    post = nextPost(page);
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    const post = nextPost(page);
     await page.click('button[value="verify"]');
     expect((await post).status()).toBe(200);
     await page.fill('#upstream_url', 'https://upstream.example.net/mcp');

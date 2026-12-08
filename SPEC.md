@@ -95,12 +95,12 @@
   - `access`: 下記。`ADMIN_SECRET` は使わず、空であっても `none` には切り替わらない。
   - 未知の `AUTH_MODE` は設定エラーで、Worker 全体を停止する（fail closed）。
   - transaction は開始時の認証設定に束縛する。開始後に `none` から `secret`／`access` への変更、その逆、`ADMIN_SECRET` の変更があれば 409 にする。管理者の確認を通過済みの transaction（CIMD の verify 後）も同様。
-- `AUTH_MODE=access` では `ctx.access.getIdentity()` から得た identity を GET の時点で transaction に固定し、各 POST（言語切り替えと cancel を含む）の最初に同じ identity であることを確認する（無ければ 403、異なれば 403）。`ctx.access` は Access がそのリクエストを認証したときだけ存在し、`Cf-Access-*` ヘッダーは信用しない。transaction 開始後に `AUTH_MODE` が変わった場合は 409。ログインセッションは作らない。
-- **秘密を置かない場所**: hidden フィールドに入るのは暗号化された transaction と表示言語だけで、上流の秘密と管理用 secret は URL にも hidden フィールドにも入れない。入力エラーで画面を再表示するときに戻すのは認証方式の選択と Access Service Token の有無だけで、上流 URL・ヘッダー名・秘密の値はどれも秘密を含み得るので戻さず、再入力が必要なことを表示する。エラーの文言にも入力値（ヘッダー名を含む）を含めない。どの値もサーバー側に保存しない。
+- `AUTH_MODE=access` では `ctx.access.getIdentity()` から得た identity を GET の時点で transaction に固定し、各 POST（cancel を含む）の最初に同じ identity であることを確認する（無ければ 403、異なれば 403）。`ctx.access` は Access がそのリクエストを認証したときだけ存在し、`Cf-Access-*` ヘッダーは信用しない。transaction 開始後に `AUTH_MODE` が変わった場合は 409。ログインセッションは作らない。
+- **秘密を置かない場所**: hidden フィールドに入るのは暗号化された transaction だけで、上流の秘密と管理用 secret は URL にも hidden フィールドにも入れない。入力エラーで画面を再表示するときに戻すのは認証方式の選択と Access Service Token の有無だけで、上流 URL・ヘッダー名・秘密の値はどれも秘密を含み得るので戻さず、再入力が必要なことを表示する。エラーの文言にも入力値（ヘッダー名を含む）を含めない。どの値もサーバー側に保存しない。
 - **画面のヘッダー**: `Cache-Control: no-store`、`Referrer-Policy: same-origin`（`<meta name="referrer">` も同じ。`no-referrer` だとブラウザが自分のフォーム送信に `Origin: null` を付け、同一 origin の検証と両立しない（Issue #18）。`same-origin` なら他の origin には Referer を送らない。callback への `303` は `Referrer-Policy: no-referrer`）、`X-Frame-Options: DENY`、`X-Robots-Tag: noindex, nofollow`、`nosniff`、`Content-Language`、CSP（`default-src 'none'`、nonce 付き style と script、`frame-ancestors 'none'`、`base-uri 'none'`、`form-action 'self' <検証済み callback の origin>`）。最後の項目は、Chrome が POST 後の redirect にも form-action を適用するため。インラインのスクリプトは段階的な機能追加だけ（秘密の表示切り替え、コピー、乱数生成、二重送信の防止）で、無効でも全機能が使える。外部の script・style・font・telemetry はない。
 - **上流認証の入力欄**: URL、認証方式（なし / Bearer / Basic のいずれか一つで必須。未知の値はエラーで、`none` として扱わない。選んだ方式の欄だけを表示し、選ばなかった欄の値は使わない。Basic は UTF-8 で base64 化し、ユーザー名に `:` は使えず、合計 1500 バイトまで）、資格情報は入力どおりに使い trim しない（Bearer・ヘッダーの値・Service Token の先頭や末尾の空白・改行はエラー。Basic は空白も含めてそのまま）、追加ヘッダー（Access Service Token の ID / Secret は両方必須、カスタムヘッダー 5 行。いずれも認証方式と併用可）。ヘッダーの上限は §11 と同じ。秘密の欄は `type=password` で、表示切り替えボタンはスクリプトがあるときだけ表示する。欄ごとのエラーは `aria-invalid` と `aria-describedby` で結び付け、冒頭に要約（`role=alert`）を出す。フォーカス表示、44px 以上の操作領域、狭い画面での 1 列表示、`forced-colors` に対応する。
 - **手順の表示**: CIMD では「手順 1/2: クライアントの確認。次の画面で上流 URL と認証（なし・Bearer・Basic・Service Token・カスタムヘッダー）」「手順 2/2」を表示する。確認ボタンの文言はモードに合わせる（パスワードありは「サインインしてクライアントを確認」、なし・Access は「クライアントを確認して次へ」）。ホームには、入力は認可画面で行うことを書く。
-- **言語**: 英語が既定。`Accept-Language` で日本語を選び、画面上の切り替え（transaction 付きの POST。URL に状態を載せない）でも変えられる。OAuth / JSON のエラー識別子は言語によらず同じ。文言は `src/i18n.ts` に集約する。
+- **言語**: 画面の文言は英語だけ。`Accept-Language` と `?lang=` では切り替えない。HTML は `lang="en"`。OAuth / JSON のエラー識別子は英語のまま。文言は `src/i18n.ts` に集約する。
 - **クライアントの表示**: 戻り先のホスト、redirect URI、client_id、自己申告の名前、resource を表示する。DCR は「誰でも登録できる」、CIMD は「文書にこの redirect URI が載っていることの確認で、運営者の本人性は保証しない」と明記する。
 
 ## 7. 認可コード
@@ -346,13 +346,19 @@
 
 既存の token・鍵・接続はそのまま有効（上限は広げただけ。confidential client の既存 refresh token は次回から同じ token が返る）。
 
+### 16.6 画面は英語だけ
+
+| 項目 | 変更 | 根拠・残る制限 |
+|---|---|---|
+| 表示言語 | 日本語の文言、`Accept-Language` による選択、画面上の切り替え、README の日本語版を廃止。HTML は `lang="en"` 固定 | 設計仕様（この文書）は日本語のまま |
+
 ## 17. 検証状況
 
-- **実ブラウザ（`npm run test:e2e`、CI では Chromium・モバイル版 Chromium・Firefox・WebKit）**: ビルドした Worker を Miniflare でローカル workerd の HTTPS として動かし、プロキシへのブラウザの通信は一切差し替えない（Worker の外向き fetch だけを模擬の上流と CIMD 文書に向ける）。パスワードあり・なし・Access（Miniflare の Access 模擬）、DCR と CIMD、なし・Bearer・Basic（UTF-8）・Service Token・複数のカスタムヘッダー、入力エラーと再入力、言語切り替え、戻るボタン、cancel、JavaScript 無効、長い URL と state、Gemini と同じ形の流れ（`/mcp/devin` の DCR、Google 形の callback、`client_secret_basic`、1025〜8192 文字のランダムな `state`、16 KiB の URL いっぱいの `state`、cancel とエラーでの `state` の往復、UTF-8 として不正な `state` のローカル表示）、MCP 公式 TypeScript SDK（1.32.2、開発用依存のみ）のクライアントによる discovery・DCR・PKCE・トークン交換・initialize・tools/list・tools/call・refresh（`/mcp` は public、`/mcp/devin` は confidential）、別の origin・別サイト・sandbox からの送信の拒否、callback の code → PKCE 交換 → tools/list・tools/call → 上流が受け取ったヘッダー → refresh → revoke、gzip の上流。callback はブラウザが実際に遷移を始めたこと（CSP の form-action で止まらないこと）で確認する。
+- **実ブラウザ（`npm run test:e2e`、CI では Chromium・モバイル版 Chromium・Firefox・WebKit）**: ビルドした Worker を Miniflare でローカル workerd の HTTPS として動かし、プロキシへのブラウザの通信は一切差し替えない（Worker の外向き fetch だけを模擬の上流と CIMD 文書に向ける）。パスワードあり・なし・Access（Miniflare の Access 模擬）、DCR と CIMD、なし・Bearer・Basic（UTF-8）・Service Token・複数のカスタムヘッダー、入力エラーと再入力、cancel、JavaScript 無効、長い URL と state、Gemini と同じ形の流れ（`/mcp/devin` の DCR、Google 形の callback、`client_secret_basic`、1025〜8192 文字のランダムな `state`、16 KiB の URL いっぱいの `state`、cancel とエラーでの `state` の往復、UTF-8 として不正な `state` のローカル表示）、MCP 公式 TypeScript SDK（1.32.2、開発用依存のみ）のクライアントによる discovery・DCR・PKCE・トークン交換・initialize・tools/list・tools/call・refresh（`/mcp` は public、`/mcp/devin` は confidential）、別の origin・別サイト・sandbox からの送信の拒否、callback の code → PKCE 交換 → tools/list・tools/call → 上流が受け取ったヘッダー → refresh → revoke、gzip の上流。callback はブラウザが実際に遷移を始めたこと（CSP の form-action で止まらないこと）で確認する。
 - **自動（`npm test`、workerd 上の 163 件と、模擬 wrangler に対する `scripts/deploy.mjs` と `wrangler.jsonc` の 14 件。デプロイスクリプトの分岐（新規・事前作成・既存・移行・消失・失敗・曖昧な出力・Worker 名の上書き・引数の拒否・一時ファイルの削除・鍵を出力しないこと）、任意の Unicode・短い・空白だけ・空の `ADMIN_SECRET`、`none` での CSRF / Origin / PKCE / redirect / CIMD の維持、認証設定の変更による transaction の無効化、Access の fail closed を含む。v1 の時点で `wrangler dev`（実 workerd）でも登録→認可→交換→refresh→リプレイ検出を手動確認）**:
   - canonical パス、resource の一致判定、SSRF 用ホスト判定、ヘッダー判定、JWE の改ざん・目的違い・鍵違い・余分な header、claims の形式・寿命・旧鍵、RFC 7636 のテストベクター、設定の fail closed と診断
   - DCR・CIMD（ChatGPT 形式を含む）の正常系と拒否系、匿名登録の受け入れ制御、CSRF、Origin、管理者認証、Access の identity 固定とモード変更、transaction の再利用と期限、cancel
-  - 認可画面: 認証方式の組み合わせ、欄ごとのエラー、秘密を戻さないこと、クエリ付き URL を戻さないこと、エスケープ、ラベル、CSP、言語の選択
+  - 認可画面: 認証方式の組み合わせ、欄ごとのエラー、秘密を戻さないこと、クエリ付き URL を戻さないこと、エスケープ、ラベル、CSP、表示言語が英語に固定されていること
   - code の文脈束縛とリプレイ時の revoke（一致しない提示では revoke しない）・同時交換・期限、issuer 間での流用、refresh の rotation・リプレイ・同時実行・idle 期限、confidential client の rotation なし、`state` の往復（seed 固定の乱数で 1〜4096 文字、`+`・`%`・`&`・`=`・空白・非 ASCII・制御文字を含む）と 16 KB の URL での最悪サイズ、パラメーターの繰り返しと空の値、CIMD の認証方式の組み合わせと `client_id` の規則、confidential client の認証方式と downgrade、revocation
   - DO 内に秘密も生 IP も残らないこと、登録の延長と期限の競合、alarm の時期と GC、データプレーンが DO にアクセスしないこと
   - 上流ヘッダーの漏洩防止、`cache: no-store`、レスポンスヘッダーの除去、上流 401/403/3xx/HTML/ネットワークエラー、202/204/205/429、SSE の逐次転送、切断時の abort、完了後のタイマー解除、ヘッダー待ち中の期限、期限によるストリーム終了、実際の workerd fetch による gzip の解凍、解凍できない本文の拒否、二つの上流を混線させないこと、最大サイズの要求

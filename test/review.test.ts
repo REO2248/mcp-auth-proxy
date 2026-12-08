@@ -117,7 +117,7 @@ describe('Access mode checks the identity on every POST (#23)', () => {
   const send = (path: string, init: RequestInit, ctx: ExecutionContext) =>
     worker.fetch(new Request(ORIGIN + path, { redirect: 'manual', ...init }) as Request<unknown, IncomingRequestCfProperties>, accessEnv, ctx);
 
-  it('language switch and cancel need the same identity too', async () => {
+  it('cancel and an unknown action need the same identity too', async () => {
     const id = (await registerClient()).json['client_id']!;
     const { challenge } = await pkce();
     const q = new URLSearchParams({ response_type: 'code', client_id: id, redirect_uri: CALLBACK, code_challenge: challenge, code_challenge_method: 'S256' });
@@ -129,11 +129,11 @@ describe('Access mode checks the identity on every POST (#23)', () => {
       const init = form({ tx, ...fields });
       return send('/authorize/mcp', { ...init, headers: { ...init.headers, cookie, origin: ORIGIN } }, as(who));
     };
-    for (const action of [{ action: 'lang', lang: 'ja' }, { action: 'cancel' }] as Array<Record<string, string>>) {
+    for (const action of [{ action: 'lang' }, { action: 'cancel' }] as Array<Record<string, string>>) {
       expect((await post(action, null)).status).toBe(403);
       expect((await post(action, 'b@example.com')).status).toBe(403);
     }
-    expect((await post({ action: 'lang', lang: 'ja' }, 'a@example.com')).status).toBe(200);
+    expect((await post({ action: 'lang' }, 'a@example.com')).status).toBe(400);
     expect((await post({ action: 'cancel' }, 'a@example.com')).status).toBe(303);
   });
 });

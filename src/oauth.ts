@@ -3,7 +3,7 @@ import { type ClientInfo, type AuthMethod, isCimdClientId, isValidRedirectUri, p
 import { type Config, type Env, LIMITS, ROTATE_CONFIDENTIAL_REFRESH, TTL } from './config';
 import { b64u, codePayloadKey, hmacHex, purposeKey, randomToken, seal, secretEquals, sha256, sha256Hex, timingSafeEqual, unseal } from './crypto';
 import { NO_STORE, getCookie, json, mediaType, oauthError, parseForm, parseParams, rawParam, readBody, strictFormDecode } from './http';
-import { type Lang, type Msg, pickLang, t } from './i18n';
+import { type Msg, t } from './i18n';
 import { type Upstream, checkHeaders, checkPublicHttpsUrl } from './net';
 import { endpointUrl, issuerFor, rawTarget, resourceMatches } from './resource';
 import { stateStub } from './state';
@@ -19,11 +19,10 @@ export interface Ctx {
   rp: string;
   issuer: string;
   resource: string;
-  lang: Lang;
 }
 
 export function makeCtx(request: Request, env: Env, exec: ExecutionContext, cfg: Config, origin: string, rp: string): Ctx {
-  return { request, env, exec, cfg, origin, rp, issuer: issuerFor(origin, rp), resource: origin + rp, lang: pickLang(null, request.headers.get('accept-language')) };
+  return { request, env, exec, cfg, origin, rp, issuer: issuerFor(origin, rp), resource: origin + rp };
 }
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -141,17 +140,16 @@ const cookiePath = (c: Ctx) => new URL(endpointUrl(c.origin, 'authorize', c.rp))
 const setCookie = (c: Ctx, tx: Tx) => `${cookieName(tx)}=${tx.csrf}; Path=${cookiePath(c)}; Max-Age=${TTL.tx}; HttpOnly; Secure; SameSite=Lax`;
 const clearCookie = (c: Ctx, tx: Tx) => `${cookieName(tx)}=; Path=${cookiePath(c)}; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
 
-function local(c: Ctx, key: Msg, status = 400, restart = false, vars: Record<string, string> = {}): Response {
-  const text = t(c.lang, key, vars) + (restart ? ` ${t(c.lang, 'restart')}` : '');
-  return messagePage(c.lang, 'cannot.title', text, status);
+function local(key: Msg, status = 400, restart = false, vars: Record<string, string> = {}): Response {
+  const text = t(key, vars) + (restart ? ` ${t('restart')}` : '');
+  return messagePage('cannot.title', text, status);
 }
 
 async function renderConsent(c: Ctx, tx: Tx, extra: { errors?: FieldError[]; retained?: Retained; status?: number } = {}): Promise<Response> {
   const sealed = await sealTx(c, tx);
   // Measured, not estimated: a transaction openTx would refuse is never handed out (and no state is lost).
-  if (sealed.length > LIMITS.tx) return local(c, 'err.txTooLarge', 400, false, { n: String(tx.st?.length ?? 0) });
+  if (sealed.length > LIMITS.tx) return local('err.txTooLarge', 400, false, { n: String(tx.st?.length ?? 0) });
   return consentPage({
-    lang: c.lang,
     tx: sealed,
     action: endpointUrl(c.origin, 'authorize', c.rp),
     resource: c.resource,
@@ -171,19 +169,19 @@ async function renderConsent(c: Ctx, tx: Tx, extra: { errors?: FieldError[]; ret
 export async function authorizeGet(c: Ctx): Promise<Response> {
   const query = rawTarget(c.request.url).query ?? '';
   const { params, repeated } = parseParams(query);
-  if (repeated.has('client_id') || repeated.has('redirect_uri')) return local(c, 'err.dupParams');
+  if (repeated.has('client_id') || repeated.has('redirect_uri')) return local('err.dupParams');
   // RFC 6749 §3.1: a parameter sent without a value is treated as omitted (state is the exception below).
   const get = (k: string) => params.get(k) || undefined;
   const clientId = get('client_id') ?? '';
   const redirectUri = get('redirect_uri') ?? '';
-  if (!clientId || clientId.length > 2048) return local(c, 'err.noClientId');
-  if (!isValidRedirectUri(redirectUri)) return local(c, 'err.badRedirect');
+  if (!clientId || clientId.length > 2048) return local('err.noClientId');
+  if (!isValidRedirectUri(redirectUri)) return local('err.badRedirect');
 
   let client: ClientInfo | null = null;
   if (!isCimdClientId(clientId)) {
     const reg = await loadDcrClient(c, clientId);
-    if (!reg) return local(c, 'err.unknownClient');
-    if (!reg.info.redirectUris.includes(redirectUri)) return local(c, 'err.redirectMismatch');
+    if (!reg) return local('err.unknownClient');
+    if (!reg.info.redirectUris.includes(redirectUri)) return local('err.redirectMismatch');
     client = { ...reg.info, redirectUris: [redirectUri] }; // the tx carries only the verified URI
   }
 
@@ -192,12 +190,12 @@ export async function authorizeGet(c: Ctx): Promise<Response> {
   // is echoed too. A value that cannot be returned exactly is a local error: a callback without it is worse.
   const rawState = rawParam(query, 'state');
   const state = rawState === undefined ? null : strictFormDecode(rawState);
-  const badState = (reason: string) => local(c, 'err.state', 400, false, { n: String(rawState?.length ?? 0), reason });
+  const badState = (reason: string) => local('err.state', 400, false, { n: String(rawState?.length ?? 0), reason });
   if (repeated.has('state')) return badState('sent more than once');
   if (rawState !== undefined && state === null) return badState('not valid UTF-8');
   // Errors go back to the client only once its redirect URI is known to be registered for it.
   const fail = (error: string, description: string) =>
-    client ? callback(redirectUri, { error, error_description: description, state, iss: c.issuer }) : messagePage(c.lang, 'cannot.title', description, 400);
+    client ? callback(redirectUri, { error, error_description: description, state, iss: c.issuer }) : messagePage('cannot.title', description, 400);
 
   // RFC 8707 lets resource repeat; this server issues tokens for exactly one resource.
   if (repeated.has('resource')) return fail('invalid_target', `this authorization server only issues tokens for ${c.resource}`);
@@ -217,7 +215,7 @@ export async function authorizeGet(c: Ctx): Promise<Response> {
   let sub: string | null = null;
   if (c.cfg.authMode === 'access') {
     sub = await accessSubject(c.exec);
-    if (!sub) return local(c, 'err.accessRequired', 403);
+    if (!sub) return local('err.accessRequired', 403);
   }
   const t0 = now();
   const tx: Tx = {
@@ -237,7 +235,7 @@ export async function authorizeGet(c: Ctx): Promise<Response> {
  */
 function upstreamFromForm(form: Map<string, string>, c: Ctx): Upstream | { errors: FieldError[]; retained: Retained } {
   const v = (k: string) => form.get(k) ?? '';
-  const L = (k: Msg, vars: Record<string, string> = {}) => t(c.lang, k, vars);
+  const L = (k: Msg, vars: Record<string, string> = {}) => t(k, vars);
   const errors: FieldError[] = [];
   const headers: Upstream['headers'] = [];
   const edge = /^\s|\s$/;
@@ -305,39 +303,37 @@ function upstreamFromForm(form: Map<string, string>, c: Ctx): Upstream | { error
   return { errors, retained: { authType: authType ?? 'none', cf } };
 }
 
-/** POST /authorize: lang (re-render), cancel, verify (CIMD, after admin auth) or authorize (issue code). */
+/** POST /authorize: cancel, verify (CIMD, after admin auth) or authorize (issue code). */
 export async function authorizePost(c: Ctx): Promise<Response> {
   // Browsers send Origin on every form POST (our pages use Referrer-Policy: same-origin, so it is never
   // `null` for our own forms). `null` and foreign origins are refused; Fetch Metadata, when present, must agree.
   // A request with neither header is not from a browser, so it carries no victim's cookie to forge with.
   const origin = c.request.headers.get('origin');
   const site = c.request.headers.get('sec-fetch-site');
-  if ((origin !== null && origin !== c.origin) || (site !== null && site !== 'same-origin')) return local(c, 'err.crossSite', 403);
-  if (mediaType(c.request) !== 'application/x-www-form-urlencoded') return local(c, 'err.formOnly', 415);
-  if (await rateLimited(c, 'authorize')) return local(c, 'err.tooMany', 429);
+  if ((origin !== null && origin !== c.origin) || (site !== null && site !== 'same-origin')) return local('err.crossSite', 403);
+  if (mediaType(c.request) !== 'application/x-www-form-urlencoded') return local('err.formOnly', 415);
+  if (await rateLimited(c, 'authorize')) return local('err.tooMany', 429);
   const text = await readBody(c.request, LIMITS.consentBody);
   const form = text === null ? null : parseForm(text);
-  if (!form) return local(c, 'err.badForm');
-  c.lang = pickLang(form.get('lang'), c.request.headers.get('accept-language'));
+  if (!form) return local('err.badForm');
   const tx = await openTx(c, form.get('tx'));
-  if (!tx) return local(c, 'err.txExpired', 400, true);
+  if (!tx) return local('err.txExpired', 400, true);
   const cookie = getCookie(c.request, cookieName(tx));
-  if (!cookie || !(await secretEquals(cookie, tx.csrf))) return local(c, 'err.noCookie', 403, true);
-  if (tx.mode !== (await authBinding(c))) return local(c, 'err.modeChanged', 409, true);
+  if (!cookie || !(await secretEquals(cookie, tx.csrf))) return local('err.noCookie', 403, true);
+  if (tx.mode !== (await authBinding(c))) return local('err.modeChanged', 409, true);
 
-  // Access: every POST (language switch and cancel included) must come from the identity bound at GET.
+  // Access: every POST (cancel included) must come from the identity bound at GET.
   if (c.cfg.authMode === 'access') {
     const current = await accessSubject(c.exec);
-    if (!current) return local(c, 'err.accessRequired', 403);
-    if (current !== tx.sub) return local(c, 'err.accessChanged', 403, true);
+    if (!current) return local('err.accessRequired', 403);
+    if (current !== tx.sub) return local('err.accessChanged', 403, true);
   }
 
   const action = form.get('action');
-  if (action === 'lang') return renderConsent(c, tx);
   if (action === 'cancel') {
     const res = tx.client
       ? callback(tx.ru, { error: 'access_denied', error_description: 'the user denied the request', state: tx.st, iss: c.issuer })
-      : messagePage(c.lang, 'cancelled.title', t(c.lang, 'cancelled.body'), 200);
+      : messagePage('cancelled.title', t('cancelled.body'), 200);
     res.headers.append('set-cookie', clearCookie(c, tx));
     return res;
   }
@@ -349,7 +345,7 @@ export async function authorizePost(c: Ctx): Promise<Response> {
   } else if (c.cfg.authMode === 'secret' && sub === null) {
     // Compared byte for byte as UTF-8: no trimming or Unicode normalization on either side.
     if (!(await secretEquals(form.get('admin_secret') ?? '', c.cfg.adminSecret!))) {
-      return renderConsent(c, tx, { errors: [{ field: 'admin_secret', message: t(c.lang, 'err.admin') }], status: 401 });
+      return renderConsent(c, tx, { errors: [{ field: 'admin_secret', message: t('err.admin') }], status: 401 });
     }
     sub = 'admin';
   }
@@ -357,10 +353,10 @@ export async function authorizePost(c: Ctx): Promise<Response> {
   if (action === 'verify' && tx.client === null) {
     const r = await resolveCimdClient(tx.cid, tx.ru, new URL(c.origin).hostname);
     // No redirect: the callback is not trusted until the document vouches for it.
-    if (!r.ok) return local(c, 'err.cimd', 400, false, { reason: r.description });
+    if (!r.ok) return local('err.cimd', 400, false, { reason: r.description });
     return renderConsent(c, { ...tx, client: { ...r.value, redirectUris: [tx.ru] }, sub });
   }
-  if (action !== 'authorize' || tx.client === null) return local(c, 'err.badAction');
+  if (action !== 'authorize' || tx.client === null) return local('err.badAction');
 
   const up = upstreamFromForm(form, c);
   if ('errors' in up) return renderConsent(c, { ...tx, sub }, up);
@@ -376,7 +372,7 @@ export async function authorizePost(c: Ctx): Promise<Response> {
   const idx = await hmacHex(c.cfg.tokenKey, 'code-index', code);
   const bind = await codeBinding(c, tx.cid, tx.ru, tx.cc);
   if (!(await stateStub(c.env).issueCode(tx.tid, tx.exp, idx, bind, grantId, tx.cid, sealed, t0 + TTL.code, t0, tx.client.kind === 'dcr'))) {
-    return local(c, 'err.txUsed', 409, true);
+    return local('err.txUsed', 409, true);
   }
   const res = callback(tx.ru, { code, state: tx.st, iss: c.issuer });
   res.headers.append('set-cookie', clearCookie(c, tx));

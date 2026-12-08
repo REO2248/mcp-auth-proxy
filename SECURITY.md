@@ -14,7 +14,7 @@ This project is experimental: it has not been verified against real clients or a
 
 ## Security model (summary)
 
-See README "Security model and limitations" ([日本語](README.ja.md)) and SPEC.md §7–§13. In short:
+See README "Security model and limitations" and SPEC.md §7–§13. In short:
 
 - Self-hosted, trusted operator only; not a public multi-tenant service.
 - `ADMIN_SECRET` is optional and free-form. Without it, anyone who reaches the Worker can create connections and use it as a public proxy. That is a documented, operator-chosen mode, not a vulnerability. Existing connections stay private in that mode. Weak admin passwords are accepted and are no protection.
