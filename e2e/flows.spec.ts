@@ -9,8 +9,9 @@ import { ADMIN, CALLBACK, CIMD, type Proxy, api, authorizeUrl, form, pkce, regis
 
 /**
  * Records the browser's navigations to the client's callback. The request itself fails (the host does
- * not exist), which is fine: it proves the 303 was followed and not blocked by CSP form-action.
- * (Playwright route handlers do not see redirect targets, so the callback is not stubbed.)
+ * not exist), which is fine: it proves the continuation page started a new navigation. A callback
+ * that redirects again is covered in redirect-chain.spec.ts. (Playwright route handlers do not see
+ * redirect targets, so this callback is not stubbed.)
  */
 function catchCallback(page: Page) {
   const hits: URL[] = [];

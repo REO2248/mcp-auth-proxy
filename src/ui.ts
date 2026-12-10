@@ -88,6 +88,36 @@ export function messagePage(title: Msg, message: string, status: number, headers
   return htmlPage(t(title), `<h1>${esc(t(title))}</h1><p>${esc(message)}</p>`, { status, headers });
 }
 
+const CONTINUE_CSS = 'body{margin:0;background:#fff;color:#1b1c1f;font:16px/1.5 system-ui,sans-serif}main{max-width:40rem;margin:0 auto;padding:1.5rem}a{color:#0b57d0}@media (prefers-color-scheme:dark){body{background:#141619;color:#eceef1}a{color:#8ab4f8}}';
+
+/**
+ * 200 document that ends a consent-form navigation, then opens `target` as a new one.
+ * Chromium applies form-action to every hop of the form navigation, so a 303 to the
+ * verified callback is still blocked when that host redirects to another origin.
+ * Meta refresh needs no script; the link is the fallback. `target` is the callback
+ * URL already built from the verified redirect URI, escaped, and the only URL in the page.
+ */
+export function continuePage(target: string): Response {
+  const nonce = randomToken(16);
+  const href = esc(target);
+  const title = esc(t('continue.title'));
+  const doc = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=${href}"><title>${title}</title><style nonce="${nonce}">${CONTINUE_CSS}</style></head><body><main><h1>${title}</h1><p>${esc(t('continue.body'))}</p><p><a href="${href}" rel="noreferrer">${esc(t('continue.link'))}</a></p></main></body></html>`;
+  return new Response(doc, {
+    status: 200,
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      pragma: 'no-cache',
+      'content-language': 'en',
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'x-robots-tag': 'noindex, nofollow',
+      'content-security-policy': `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
+    },
+  });
+}
+
 const copyButton = (target: string) =>
   `<button type="button" class="small" data-copy="${target}" data-done="${esc(t('copied'))}" hidden>${esc(t('copy'))}</button>`;
 

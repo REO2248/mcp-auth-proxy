@@ -7,7 +7,7 @@ import { type Msg, t } from './i18n';
 import { type Upstream, checkHeaders, checkPublicHttpsUrl } from './net';
 import { endpointUrl, issuerFor, rawTarget, resourceMatches } from './resource';
 import { stateStub } from './state';
-import { type AuthType, CUSTOM_ROWS, type FieldError, type Retained, consentPage, messagePage } from './ui';
+import { type AuthType, CUSTOM_ROWS, type FieldError, type Retained, consentPage, continuePage, messagePage } from './ui';
 
 /** Everything a handler needs about the request and the resource/issuer pair it addresses. */
 export interface Ctx {
@@ -86,12 +86,34 @@ export function sourcePrefix(ip: string): string {
 }
 
 /** Appends response parameters without re-serialising the registered redirect URI. */
-function callback(redirectUri: string, params: Record<string, string | null>): Response {
+function callbackLocation(redirectUri: string, params: Record<string, string | null>): string {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== null) q.set(k, v);
-  const location = `${redirectUri}${redirectUri.includes('?') ? '&' : '?'}${q}`;
-  // The callback URL carries the code: never send the consent page URL along as a Referer.
+  return `${redirectUri}${redirectUri.includes('?') ? '&' : '?'}${q}`;
+}
+
+/**
+ * GET error responses. The browser got here by a normal navigation, not a form submit, so
+ * Chromium does not apply the consent page's form-action to this redirect or to hops after it.
+ * The callback URL carries the code or the error: never send the consent page URL as a Referer.
+ */
+function callback(redirectUri: string, params: Record<string, string | null>): Response {
+  const location = callbackLocation(redirectUri, params);
   return new Response(null, { status: 303, headers: { location, 'referrer-policy': 'no-referrer', ...NO_STORE } });
+}
+
+/**
+ * POST approval and denial. A 303 would keep the navigation inside the form submit, and Chromium
+ * then checks form-action on every later hop. The registered callback is allowed; a second origin
+ * (the callback host's own 302) is not, and the consent document stays in place. A 200 page ends
+ * that navigation. Refresh and the link start a new one, which form-action does not govern.
+ * form-action on the consent page stays 'self' plus the verified callback origin.
+ */
+function callbackNavigation(redirectUri: string, params: Record<string, string | null>): Response {
+  const location = callbackLocation(redirectUri, params);
+  // The redirect URI was already validated. URLSearchParams emits ASCII. Refuse anything else.
+  if (!/^https:\/\/[\x21-\x7e]+$/.test(location)) return messagePage('cannot.title', t('err.badRedirect'), 400);
+  return continuePage(location);
 }
 
 async function loadDcrClient(c: Ctx, clientId: string): Promise<{ info: ClientInfo; secretHash: string | null } | null> {
@@ -332,7 +354,7 @@ export async function authorizePost(c: Ctx): Promise<Response> {
   const action = form.get('action');
   if (action === 'cancel') {
     const res = tx.client
-      ? callback(tx.ru, { error: 'access_denied', error_description: 'the user denied the request', state: tx.st, iss: c.issuer })
+      ? callbackNavigation(tx.ru, { error: 'access_denied', error_description: 'the user denied the request', state: tx.st, iss: c.issuer })
       : messagePage('cancelled.title', t('cancelled.body'), 200);
     res.headers.append('set-cookie', clearCookie(c, tx));
     return res;
@@ -374,7 +396,7 @@ export async function authorizePost(c: Ctx): Promise<Response> {
   if (!(await stateStub(c.env).issueCode(tx.tid, tx.exp, idx, bind, grantId, tx.cid, sealed, t0 + TTL.code, t0, tx.client.kind === 'dcr'))) {
     return local('err.txUsed', 409, true);
   }
-  const res = callback(tx.ru, { code, state: tx.st, iss: c.issuer });
+  const res = callbackNavigation(tx.ru, { code, state: tx.st, iss: c.issuer });
   res.headers.append('set-cookie', clearCookie(c, tx));
   return res;
 }

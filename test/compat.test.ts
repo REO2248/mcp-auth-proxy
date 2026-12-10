@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isCimdClientId, parseCimdDocument } from '../src/clients';
 import { LIMITS } from '../src/config';
 import {
-  ADMIN, ORIGIN, UPSTREAM_FIELDS, call, connect, form, mockFetch, pkce, submit,
+  ADMIN, ORIGIN, UPSTREAM_FIELDS, call, connect, continuationTarget, form, mockFetch, pkce, postedCallback, submit,
 } from './helpers';
 
 // Regression tests for #26 (Gemini state refusal and the spec review that followed).
@@ -58,8 +58,7 @@ describe('Gemini-shaped DCR flow on a labeled resource (#26)', () => {
     const a = await authorizeRaw(baseQuery(reg['client_id']!, challenge, { state, scope: 'mcp:access' }).toString());
     expect(a.res.status).toBe(200);
     const r = await submit(RP, a, { action: 'authorize', admin_secret: ADMIN, ...UPSTREAM_FIELDS });
-    expect(r.status).toBe(303);
-    const loc = new URL(r.headers.get('location')!);
+    const loc = await postedCallback(r);
     expect(loc.origin + loc.pathname).toBe(GOOGLE_CB);
     expect(loc.searchParams.get('state')).toBe(state);
     expect(loc.searchParams.get('iss')).toBe(`${ORIGIN}/oauth${RP}`);
@@ -109,9 +108,12 @@ describe('state is opaque and echoed exactly (#26)', () => {
       expect(a.res.status, `len ${len}`).toBe(200);
       const action = i % 2 ? 'cancel' : 'authorize';
       const res = await submit(RP, a, { action, admin_secret: ADMIN, ...UPSTREAM_FIELDS });
-      const loc = new URL(res.headers.get('location')!);
+      expect(res.status, `len ${len} ${action}`).toBe(200);
+      const html = await res.clone().text();
+      const raw = /<a href="([^"]*)" rel="noreferrer">/.exec(html)![1]!;
+      expect(raw, `len ${len} ${action}`).not.toMatch(/[\x00-\x20\x7f-￿]/);
+      const loc = new URL(continuationTarget(html));
       expect(loc.searchParams.get('state'), `len ${len} ${action}`).toBe(state);
-      expect(res.headers.get('location')).not.toMatch(/[\x00-\x20\x7f-￿]/);
       // A protocol error after the redirect URI is verified returns the same state.
       const e = await call(`/authorize${RP}?${baseQuery(reg['client_id']!, challenge, { state, response_type: 'token' })}`);
       expect(e.status).toBe(303);
@@ -172,8 +174,7 @@ describe('16 KB authorization URL (Cloudflare Workers URL limit) round-trips (#2
       s = { ...s, tx: /name="tx" value="([^"]+)"/.exec(await v.text())![1]! };
     }
     const r = await submit(RP, s, { action: 'authorize', admin_secret: ADMIN, ...UPSTREAM_FIELDS });
-    expect(r.status).toBe(303);
-    return new URL(r.headers.get('location')!);
+    return postedCallback(r);
   }
 
   it('DCR client', async () => {

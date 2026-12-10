@@ -25,6 +25,9 @@ const en = {
   'cannot.title': 'Cannot authorize',
   'cancelled.title': 'Cancelled',
   'cancelled.body': 'Nothing was approved.',
+  'continue.title': 'Returning to the application',
+  'continue.body': 'If nothing happens, continue.',
+  'continue.link': 'Continue',
   'restart': 'Start again from your MCP client.',
 
   'step.client': '1. Check the client',

@@ -114,6 +114,28 @@ export function authorizeUrl(p: Proxy, clientId: string, challenge: string, extr
 
 export const form = (o: Record<string, string>) => ({ method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(o).toString() });
 
+/**
+ * A local HTTPS origin that answers every request with 302 to `toOrigin` + `/done`, keeping the query.
+ * Stands in for a callback host that redirects the browser to a third origin.
+ */
+export async function startRedirect(toOrigin: string) {
+  const script = `export default { fetch(request) { const u = new URL(request.url); const dest = new URL('/done' + u.search, ${JSON.stringify(toOrigin)}); return new Response(null, { status: 302, headers: { location: dest.href, 'cache-control': 'no-store' } }); } };`;
+  const mf = new Miniflare({
+    https: true,
+    host: '127.0.0.1',
+    port: 0,
+    workers: [{
+      config: {
+        name: 'redirect-hop',
+        compatibilityDate: config.compatibility_date,
+        manifest: { mainModule: 'index.js', modules: { 'index.js': { type: 'esm', contents: script } } },
+      },
+    }],
+  } as never);
+  const origin = (await mf.ready).origin;
+  return { origin, close: () => mf.dispose() };
+}
+
 /** A second local HTTPS origin serving fixed pages (stands in for another web site). */
 export async function startSite(pages: Record<string, string>) {
   const mf = new Miniflare({

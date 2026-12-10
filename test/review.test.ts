@@ -5,7 +5,7 @@ import { LIMITS, loadConfig } from '../src/config';
 import { purposeKey, randomToken, seal } from '../src/crypto';
 import worker from '../src/index';
 import {
-  ADMIN, CALLBACK, ORIGIN, UPSTREAM_FIELDS, call, env, form, mockFetch, pkce, registerClient, startAuthorize, submit,
+  ADMIN, CALLBACK, ORIGIN, UPSTREAM_FIELDS, call, env, form, mockFetch, pkce, postedCallback, registerClient, startAuthorize, submit,
 } from './helpers';
 
 // Regression tests for issues #18-#24 (review of v1.2.0).
@@ -78,7 +78,7 @@ describe('real browser form posts (#18)', () => {
       expect(r.status, JSON.stringify(h)).toBe(403);
     }
     const ok = await submit('/mcp', s, fields);
-    expect(ok.status).toBe(303);
+    expect((await postedCallback(ok)).searchParams.get('code')).toBeTruthy();
     expect(ok.headers.get('referrer-policy')).toBe('no-referrer');
   });
 });
@@ -93,8 +93,7 @@ describe('state (#23)', () => {
     const html = await res.text();
     const s = { tx: /name="tx" value="([^"]+)"/.exec(html)![1]!, cookie: res.headers.get('set-cookie')!.split(';')[0]! };
     const r = await submit('/mcp', s, { action: 'authorize', admin_secret: ADMIN, ...UPSTREAM_FIELDS });
-    expect(r.status).toBe(303);
-    const loc = new URL(r.headers.get('location')!);
+    const loc = await postedCallback(r);
     expect(loc.searchParams.get('state')).toBe('');
     expect(loc.searchParams.get('code')).toBeTruthy();
   });
@@ -134,7 +133,7 @@ describe('Access mode checks the identity on every POST (#23)', () => {
       expect((await post(action, 'b@example.com')).status).toBe(403);
     }
     expect((await post({ action: 'lang' }, 'a@example.com')).status).toBe(400);
-    expect((await post({ action: 'cancel' }, 'a@example.com')).status).toBe(303);
+    expect((await postedCallback(await post({ action: 'cancel' }, 'a@example.com'))).searchParams.get('error')).toBe('access_denied');
   });
 });
 

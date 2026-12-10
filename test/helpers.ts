@@ -81,11 +81,27 @@ export function submit(rp: string, s: { tx: string; cookie: string }, fields: Re
 
 export const UPSTREAM_FIELDS = { upstream_url: UPSTREAM, auth_type: 'bearer', bearer_token: 'upstream-secret-token', h1_name: 'X-Api-Key', h1_value: 'upstream-api-key' };
 
+const decodeEntities = (s: string) => s.replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n)));
+
+/** URL in a POST /authorize continuation page. The link and the meta refresh must be the same value. */
+export function continuationTarget(html: string): string {
+  const link = /<a href="([^"]*)" rel="noreferrer">/.exec(html)?.[1];
+  const meta = /<meta http-equiv="refresh" content="0;url=([^"]*)">/.exec(html)?.[1];
+  if (!link || !meta || link !== meta) throw new Error('continuation page is missing a single callback url');
+  return decodeEntities(link);
+}
+
+/** POST /authorize approval and denial: 200 continuation page, not a 303. */
+export async function postedCallback(res: Response): Promise<URL> {
+  if (res.status !== 200 || res.headers.get('location')) throw new Error(`expected a 200 continuation, got ${res.status}`);
+  return new URL(continuationTarget(await res.clone().text()));
+}
+
 /** Runs consent for a DCR client and returns the authorization code. */
 export async function authorizeDcr(clientId: string, rp = '/mcp', fields: Record<string, string> = UPSTREAM_FIELDS) {
   const s = await startAuthorize(clientId, rp);
   const res = await submit(rp, s, { action: 'authorize', admin_secret: ADMIN, ...fields });
-  const loc = new URL(res.headers.get('location') ?? 'https://invalid.invalid/');
+  const loc = await postedCallback(res);
   return { s, res, loc, code: loc.searchParams.get('code') ?? '' };
 }
 

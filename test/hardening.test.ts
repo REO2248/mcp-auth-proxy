@@ -6,7 +6,7 @@ import worker from '../src/index';
 import { sourcePrefix } from '../src/oauth';
 import { stateStub } from '../src/state';
 import {
-  ADMIN, CALLBACK, ORIGIN, UPSTREAM_FIELDS, authorizeDcr, call, connect, env, exchange, form, mockFetch, refresh, registerClient, startAuthorize, submit,
+  ADMIN, CALLBACK, ORIGIN, UPSTREAM_FIELDS, authorizeDcr, call, connect, env, exchange, form, mockFetch, postedCallback, refresh, registerClient, startAuthorize, submit,
 } from './helpers';
 
 afterEach(() => {
@@ -126,7 +126,7 @@ describe('Cloudflare Access mode binds the transaction to one identity (#7)', ()
   it('refuses a different identity than the one that opened the page, and accepts the same one', async () => {
     const s = await start('a@example.com');
     expect((await post(s, as('b@example.com'))).status).toBe(403);
-    expect((await post(s, as('a@example.com'))).status).toBe(303);
+    expect((await postedCallback(await post(s, as('a@example.com')))).searchParams.get('code')).toBeTruthy();
   });
 
   it('refuses a transaction started under another auth mode', async () => {

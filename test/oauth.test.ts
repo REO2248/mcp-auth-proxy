@@ -2,8 +2,8 @@ import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { stateStub } from '../src/state';
 import {
-  ADMIN, CALLBACK, ORIGIN, UPSTREAM, UPSTREAM_FIELDS, authorizeDcr, call, connect, env, exchange, form, mockFetch,
-  pkce, refresh, registerClient, startAuthorize, submit,
+  ADMIN, CALLBACK, ORIGIN, UPSTREAM, UPSTREAM_FIELDS, authorizeDcr, call, connect, continuationTarget, env, exchange, form, mockFetch,
+  pkce, postedCallback, refresh, registerClient, startAuthorize, submit,
 } from './helpers';
 
 afterEach(() => {
@@ -133,8 +133,21 @@ describe('authorization code flow (DCR)', () => {
     expect(s.html).toContain('client.example.com');
 
     const res = await submit('/mcp', s, { action: 'authorize', admin_secret: ADMIN, ...UPSTREAM_FIELDS });
-    expect(res.status).toBe(303);
-    const loc = new URL(res.headers.get('location')!);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('location')).toBeNull();
+    expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    const page = await res.clone().text();
+    expect(page).toContain('<meta name="referrer" content="no-referrer">');
+    expect(page).not.toMatch(/<script/i);
+    expect(page).not.toMatch(/<form/i);
+    expect(page).toContain('&#38;state=');
+    expect(page).not.toContain('&state=');
+    const csp = res.headers.get('content-security-policy')!;
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("form-action 'none'");
+    expect(csp).not.toContain('client.example.com');
+    const loc = new URL(continuationTarget(page));
     expect(loc.origin + loc.pathname).toBe(CALLBACK);
     expect(loc.searchParams.get('state')).toBe('st-123');
     expect(loc.searchParams.get('iss')).toBe(ORIGIN);
@@ -252,7 +265,7 @@ describe('authorization request validation and consent protection', () => {
     expect((await submit('/mcp', { tx: s.tx.slice(0, -2) + 'AA', cookie: s.cookie }, { action: 'authorize', admin_secret: ADMIN })).status).toBe(400);
 
     const ok = await submit('/mcp', s, { action: 'authorize', admin_secret: ADMIN, ...UPSTREAM_FIELDS });
-    expect(ok.status).toBe(303);
+    expect((await postedCallback(ok)).searchParams.get('code')).toBeTruthy();
     expect(ok.headers.get('set-cookie')).toContain('Max-Age=0');
     expect((await submit('/mcp', s, { action: 'authorize', admin_secret: ADMIN, ...UPSTREAM_FIELDS })).status).toBe(409);
 
@@ -349,15 +362,15 @@ describe('authorization request validation and consent protection', () => {
     const s = await startAuthorize(id, '/mcp/t3', { redirect_uri: `${long}7`, state: 's'.repeat(1024) });
     expect(s.res.status).toBe(200);
     const r = await submit('/mcp/t3', s, { action: 'authorize', admin_secret: ADMIN, ...UPSTREAM_FIELDS });
-    expect(r.status).toBe(303);
-    expect(r.headers.get('location')!.startsWith(`${long}7&code=`)).toBe(true);
+    expect(r.status).toBe(200);
+    expect(continuationTarget(await r.text()).startsWith(`${long}7&code=`)).toBe(true);
   });
 
   it('cancel returns access_denied to the verified callback', async () => {
     const id = (await registerClient()).json['client_id']!;
     const s = await startAuthorize(id);
     const r = await submit('/mcp', s, { action: 'cancel' });
-    const loc = new URL(r.headers.get('location')!);
+    const loc = await postedCallback(r);
     expect(loc.searchParams.get('error')).toBe('access_denied');
     expect(loc.searchParams.get('iss')).toBe(ORIGIN);
   });
@@ -399,8 +412,7 @@ describe('Client ID Metadata Documents', () => {
 
     const tx2 = /name="tx" value="([^"]+)"/.exec(html)![1]!;
     const done = await submit('/mcp/t3', { tx: tx2, cookie: s.cookie }, { action: 'authorize', ...UPSTREAM_FIELDS });
-    expect(done.status).toBe(303);
-    const loc = new URL(done.headers.get('location')!);
+    const loc = await postedCallback(done);
     expect(loc.searchParams.get('iss')).toBe(`${ORIGIN}/oauth/mcp/t3`);
     const t = await exchange('/mcp/t3', CIMD, loc.searchParams.get('code')!, s.verifier);
     expect(t.res.status).toBe(200);

@@ -1,7 +1,7 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
-import { CALLBACK, ORIGIN, UPSTREAM_FIELDS, env, form, mockFetch, pkce, registerClient } from './helpers';
+import { CALLBACK, ORIGIN, UPSTREAM_FIELDS, env, form, mockFetch, pkce, postedCallback, registerClient } from './helpers';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -42,8 +42,7 @@ describe('no admin password (ADMIN_SECRET empty or unset)', () => {
       expect(s.html).not.toContain('name="admin_secret"');
       expect(s.html).toContain('no admin password');
       const r = await post(e, s, { action: 'authorize', ...UPSTREAM_FIELDS });
-      expect(r.status).toBe(303);
-      const code = new URL(r.headers.get('location')!).searchParams.get('code')!;
+      const code = (await postedCallback(r)).searchParams.get('code')!;
       expect((await exchange(e, id, code, s.verifier)).status).toBe(200);
     }
     const ignored = await (await send(NO_AUTH, '/?lang=ja', { headers: { 'accept-language': 'ja' } })).text();
@@ -59,8 +58,9 @@ describe('no admin password (ADMIN_SECRET empty or unset)', () => {
     expect((await send(NO_AUTH, `/authorize/mcp?${new URLSearchParams({ response_type: 'code', client_id: id, redirect_uri: 'https://evil.example/cb', code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM', code_challenge_method: 'S256' })}`)).status).toBe(400);
     expect((await send(NO_AUTH, `/authorize/mcp?${new URLSearchParams({ response_type: 'code', client_id: 'unknown', redirect_uri: CALLBACK })}`)).status).toBe(400);
     const ok = await post(NO_AUTH, s, { action: 'authorize', ...UPSTREAM_FIELDS });
-    const code = new URL(ok.headers.get('location')!).searchParams.get('code')!;
-    expect(new URL(ok.headers.get('location')!).searchParams.get('iss')).toBe(ORIGIN);
+    const loc = await postedCallback(ok);
+    const code = loc.searchParams.get('code')!;
+    expect(loc.searchParams.get('iss')).toBe(ORIGIN);
     expect((await exchange(NO_AUTH, id, code, (await pkce()).verifier)).json['error']).toBe('invalid_grant');
     // Upstream checks are unchanged too.
     const s2 = await start(NO_AUTH, id);
@@ -89,7 +89,7 @@ describe('ADMIN_SECRET is compared exactly', () => {
     for (const wrong of [secret.trim(), secret.normalize('NFC'), ` ${secret}`, '']) {
       expect((await post(e, s, { action: 'authorize', admin_secret: wrong, ...UPSTREAM_FIELDS })).status).toBe(401);
     }
-    expect((await post(e, s, { action: 'authorize', admin_secret: secret, ...UPSTREAM_FIELDS })).status).toBe(303);
+    expect((await postedCallback(await post(e, s, { action: 'authorize', admin_secret: secret, ...UPSTREAM_FIELDS }))).searchParams.get('code')).toBeTruthy();
   });
 
   it('treats a whitespace-only or one-character secret as a password, not as empty', async () => {
@@ -98,7 +98,7 @@ describe('ADMIN_SECRET is compared exactly', () => {
       const s = await start(e, (await registerClient()).json['client_id']!);
       expect(s.html).toContain('name="admin_secret"');
       expect((await post(e, s, { action: 'authorize', ...UPSTREAM_FIELDS })).status).toBe(401);
-      expect((await post(e, s, { action: 'authorize', admin_secret: secret, ...UPSTREAM_FIELDS })).status).toBe(303);
+      expect((await postedCallback(await post(e, s, { action: 'authorize', admin_secret: secret, ...UPSTREAM_FIELDS }))).searchParams.get('code')).toBeTruthy();
     }
   });
 
@@ -106,7 +106,7 @@ describe('ADMIN_SECRET is compared exactly', () => {
     const secret = '秘'.repeat(1700); // 5100 bytes of UTF-8, 15 KiB percent-encoded
     const e = withEnv({ ADMIN_SECRET: secret });
     const s = await start(e, (await registerClient()).json['client_id']!);
-    expect((await post(e, s, { action: 'authorize', admin_secret: secret, ...UPSTREAM_FIELDS })).status).toBe(303);
+    expect((await postedCallback(await post(e, s, { action: 'authorize', admin_secret: secret, ...UPSTREAM_FIELDS }))).searchParams.get('code')).toBeTruthy();
   });
 });
 
@@ -131,7 +131,7 @@ describe('a consent transaction is bound to the auth configuration it started un
     const tx = /name="tx" value="([^"]+)"/.exec(await verified.text())![1]!;
     expect((await post(B, { tx, cookie: c.cookie }, { action: 'authorize', ...UPSTREAM_FIELDS })).status).toBe(409);
     expect((await post(NO_AUTH, { tx, cookie: c.cookie }, { action: 'authorize', ...UPSTREAM_FIELDS })).status).toBe(409);
-    expect((await post(A, { tx, cookie: c.cookie }, { action: 'authorize', ...UPSTREAM_FIELDS })).status).toBe(303);
+    expect((await postedCallback(await post(A, { tx, cookie: c.cookie }, { action: 'authorize', ...UPSTREAM_FIELDS }))).searchParams.get('code')).toBeTruthy();
   });
 
   it('switching to no password voids transactions started with one', async () => {
